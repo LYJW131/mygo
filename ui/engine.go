@@ -477,9 +477,12 @@ type engine struct {
 	// fstats measures frames for MYGO_FRAME_STATS, nil while it is unset.
 	fstats *frameStats
 	// snapNext holds callbacks awaiting a vector scene snapshot of the next
-	// painted frame (Context.SnapshotNext); unrecorded and prevUnrecorded
-	// track the op/glyph ranges of layerUnrecorded overlays in cur and prev.
+	// painted frame (Context.SnapshotNext); snapReady/snapDeliver carry the
+	// captured snapshot from paint to afterPresent for one-shot delivery;
+	// unrecorded and prevUnrecorded track layerUnrecorded ranges in cur/prev.
 	snapNext       []func(*Bitmap)
+	snapDeliver    []func(*Bitmap)
+	snapReady      *Bitmap
 	unrecorded     []sceneRange
 	prevUnrecorded []sceneRange
 	gesture        pointerGesture
@@ -1077,7 +1080,7 @@ func (e *engine) frame(now time.Time) {
 	}
 	e.host.present(e.prev)
 	e.fstats.lap(phasePresent)
-	if len(e.framed) > 0 || e.tracks != nil {
+	if len(e.framed) > 0 || len(e.snapDeliver) > 0 || e.tracks != nil {
 		// What the frame showed, as sizes (Element.Size) and scroll
 		// places (ScrollState), is written in one batch: what reads
 		// several of them runs once, seeing them all as shown.
@@ -2091,6 +2094,15 @@ func Spacer() Element {
 func (e *engine) afterPresent() {
 	for _, fn := range e.framed {
 		fn()
+	}
+	if len(e.snapDeliver) > 0 {
+		snap, cbs := e.snapReady, e.snapDeliver
+		e.snapReady, e.snapDeliver = nil, nil
+		for _, cb := range cbs {
+			if cb != nil {
+				cb(snap)
+			}
+		}
 	}
 	if e.tracks != nil {
 		e.tracks.sync(true)

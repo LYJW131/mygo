@@ -166,14 +166,9 @@ func (e *engine) paint() {
 	}
 	e.prevUnrecorded = append(e.prevUnrecorded[:0], e.unrecorded...)
 	if len(e.snapNext) > 0 {
-		snap := snapshotScene(cur, e.unrecorded)
-		cbs := e.snapNext
+		e.snapReady = snapshotScene(cur, e.unrecorded)
+		e.snapDeliver = e.snapNext
 		e.snapNext = nil
-		e.afterFrame(func() {
-			for _, cb := range cbs {
-				cb(snap)
-			}
-		})
 	}
 	e.text.EndFrame()
 	e.textGen = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}

@@ -149,8 +149,14 @@ func TestContextSnapshotClonesNestedBlurCanvases(t *testing.T) {
 	defer tt.Close()
 	tt.Frame()
 
-	var snap0 *Bitmap
-	ctx.SnapshotNext(func(bm *Bitmap) { snap0 = bm })
+	var (
+		snap0     *Bitmap
+		snapCalls int
+	)
+	ctx.SnapshotNext(func(bm *Bitmap) {
+		snap0 = bm
+		snapCalls++
+	})
 	tt.Frame()
 	if snap0 == nil {
 		t.Fatalf("SnapshotNext did not deliver snapshot on clean frame")
@@ -159,6 +165,10 @@ func TestContextSnapshotClonesNestedBlurCanvases(t *testing.T) {
 	// Mutate the blurred box to magenta (reusing its effectState canvas in place).
 	phase.Set(1)
 	tt.Frame()
+	tt.Frame()
+	if snapCalls != 1 {
+		t.Fatalf("SnapshotNext fired %d times across subsequent frames, want 1", snapCalls)
+	}
 	if px := tt.Image().RGBAAt(60, 60); px.R < 150 || px.G > 100 {
 		t.Fatalf("expected live phase-1 magenta blur at (60,60), got %v", px)
 	}
