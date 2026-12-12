@@ -475,8 +475,14 @@ type engine struct {
 	// in, which it skips elsewhere (lifter).
 	hitLift nodeID
 	// fstats measures frames for MYGO_FRAME_STATS, nil while it is unset.
-	fstats  *frameStats
-	gesture pointerGesture
+	fstats *frameStats
+	// snapNext holds callbacks awaiting a vector scene snapshot of the next
+	// painted frame (Context.SnapshotNext); unrecorded and prevUnrecorded
+	// track the op/glyph ranges of layerUnrecorded overlays in cur and prev.
+	snapNext       []func(*Bitmap)
+	unrecorded     []sceneRange
+	prevUnrecorded []sceneRange
+	gesture        pointerGesture
 	// touch is what fingers do on a touch screen (touch.go): panning and
 	// flinging what scrolls, long presses, pulls to refresh. It is nil
 	// where no touch screen is (newTouch), on desktops, which link none
@@ -907,7 +913,7 @@ const workBits = (dirtyLayout|dirtyWindow|dirtyPaint)*(1|1<<16) | dirtyRedraw
 // needsFrame reports whether something changed that the last frame did
 // not lay out or paint, or moves.
 func (e *engine) needsFrame() bool {
-	if len(e.moving) > 0 || len(e.beforeLayout) > 0 || len(e.tightDirty) > 0 || e.fingersMove || len(e.wheels) > 0 || len(e.again) > 0 || e.restack || e.n(e.root).dirty&workBits != 0 || e.width != e.laidW || e.height != e.laidH {
+	if len(e.moving) > 0 || len(e.beforeLayout) > 0 || len(e.tightDirty) > 0 || len(e.snapNext) > 0 || e.fingersMove || len(e.wheels) > 0 || len(e.again) > 0 || e.restack || e.n(e.root).dirty&workBits != 0 || e.width != e.laidW || e.height != e.laidH {
 		return true
 	}
 	if e.access && e.accessDirty {
@@ -994,7 +1000,7 @@ func (e *engine) frame(now time.Time) {
 	// A radius of the corners that changed with nothing else, as a window
 	// maximizes where it already filled the screen, paints anew: each
 	// frame asks it (surface.Conn.ContentCorners).
-	if !e.dirty() && e.prev.Width > 0 && !e.revealFocus && len(e.beforeLayout) == 0 && (e.corners == nil || e.corner() == e.cornerR) {
+	if !e.dirty() && e.prev.Width > 0 && !e.revealFocus && len(e.beforeLayout) == 0 && len(e.snapNext) == 0 && (e.corners == nil || e.corner() == e.cornerR) {
 		e.trimKidsBuf()
 		// Nothing to lay out or paint: what assistive technology reads,
 		// if that changed alone, and the input method, which an event

@@ -70,6 +70,7 @@ func (e *engine) paint() {
 		e.paths.spill.last = false
 	}
 	for try := 0; ; try++ {
+		e.unrecorded = e.unrecorded[:0]
 		if e.paths != nil {
 			e.paths.spill.beginPaint()
 		}
@@ -113,6 +114,10 @@ func (e *engine) paint() {
 			if inspectorBuilt {
 				saved = e.stats
 			}
+			var opA, glA int
+			if l.flags&layerUnrecorded != 0 {
+				opA, glA = len(cur.Ops), len(cur.Glyphs)
+			}
 			if e.themed {
 				// The theme of the element it opened from (Themed).
 				e.withTheme(l.root, func() { e.painter.node(l.root, 0, 0, [3]int32{}, [3]int32{}, true) })
@@ -121,6 +126,9 @@ func (e *engine) paint() {
 			}
 			if lift != nil {
 				lift.paintLifted(&e.painter, l.root)
+			}
+			if l.flags&layerUnrecorded != 0 {
+				e.unrecorded = append(e.unrecorded, sceneRange{opA: opA, opB: len(cur.Ops), glA: glA, glB: len(cur.Glyphs)})
 			}
 			if inspectorBuilt && l.flags&layerUncounted != 0 {
 				e.stats = saved
@@ -155,6 +163,17 @@ func (e *engine) paint() {
 		}
 		e.text.MakeRoom()
 		reuse = false
+	}
+	e.prevUnrecorded = append(e.prevUnrecorded[:0], e.unrecorded...)
+	if len(e.snapNext) > 0 {
+		snap := snapshotScene(cur, e.unrecorded)
+		cbs := e.snapNext
+		e.snapNext = nil
+		e.afterFrame(func() {
+			for _, cb := range cbs {
+				cb(snap)
+			}
+		})
 	}
 	e.text.EndFrame()
 	e.textGen = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}

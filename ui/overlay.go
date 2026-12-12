@@ -22,6 +22,15 @@ func Overlay(fn func()) {
 	c.showLayer(func() bool { return true }, l, func(Element) { fn() })
 }
 
+// OverlayUnrecorded is Overlay for debugging overlays that should render
+// above the window's content while being omitted from Context.Snapshot and
+// Context.SnapshotNext vector scene captures.
+func OverlayUnrecorded(fn func()) {
+	c := cur()
+	l := &layer{flags: layerFill | layerUnrecorded}
+	c.showLayer(func() bool { return true }, l, func(Element) { fn() })
+}
+
 // popoverStyle is the look of a popover's panel. The looks of overlays
 // are functions, not variables, which apps without overlays would make as
 // they start.

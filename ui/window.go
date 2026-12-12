@@ -920,6 +920,7 @@ func (e *engine) close() {
 	// to megabytes.
 	e.nodes, e.texts, e.tcache, e.ext, e.inks = nil, nil, nil, nil, nil
 	e.keys, e.clips, e.free, e.retired = nil, nil, nil, nil
+	e.snapNext, e.unrecorded, e.prevUnrecorded = nil, nil, nil
 	e.styles = styleTable{}
 	e.cur, e.prev = &scene.Scene{}, &scene.Scene{}
 }

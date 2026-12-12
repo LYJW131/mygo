@@ -113,6 +113,10 @@ const (
 	// layerNoTab keeps the layer's elements out of Tab's way, as a
 	// preview card's, which the pointer alone reaches.
 	layerNoTab
+	// layerUnrecorded omits the layer from vector scene snapshots
+	// (Context.Snapshot, Context.SnapshotNext), so debugging overlays stay
+	// out of captured frames while rendering normally on screen.
+	layerUnrecorded
 )
 
 // Placement places an overlay beside its anchor: on its Side (SideBottom
