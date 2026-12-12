@@ -36,7 +36,7 @@ func (c *Context) Snapshot() *Bitmap {
 	if e.atlasesMoved() {
 		return nil
 	}
-	return snapshotScene(e.prev, e.prevUnrecorded)
+	return snapshotScene(e.prev, e.prevUnrecorded, e.spilledImages())
 }
 
 // SnapshotNext delivers a self-contained vector scene bitmap of the next
@@ -59,16 +59,33 @@ func (c *Context) SnapshotNext(fn func(*Bitmap)) {
 	}
 }
 
+// spilledImages returns the set of mutable CPU path-spill images currently
+// owned by e, or nil when none exist.
+func (e *engine) spilledImages() map[*scene.Image]bool {
+	if e == nil || e.paths == nil || len(e.paths.spill.layers) == 0 {
+		return nil
+	}
+	out := make(map[*scene.Image]bool, len(e.paths.spill.layers))
+	for _, l := range e.paths.spill.layers {
+		if l != nil && l.img != nil {
+			out[l.img] = true
+		}
+	}
+	return out
+}
+
 // snapshotScene clones src into a standalone transient canvas Bitmap whose
-// glyphs are copied into owned atlases (scene.Scene.Own) and whose nested
-// effect/blur canvases are cloned recursively so later frames cannot mutate
-// them. Ops and glyphs in skip are omitted.
-func snapshotScene(src *scene.Scene, skip []sceneRange) *Bitmap {
+// glyphs are copied into owned atlases (scene.Scene.Own), whose shader effect
+// uniform/instance word slices are copied out of src.Words, and whose nested
+// effect/blur canvases (and any mutable path-spill images) are cloned
+// recursively so later frames cannot mutate them. Ops and glyphs in skip are
+// omitted.
+func snapshotScene(src *scene.Scene, skip []sceneRange, spilled map[*scene.Image]bool) *Bitmap {
 	if src == nil || src.Width <= 0 || src.Height <= 0 {
 		return nil
 	}
 	cache := map[*scene.Image]*scene.Image{}
-	cloned := cloneScene(src, skip, cache)
+	cloned := cloneScene(src, skip, cache, spilled)
 	if cloned == nil {
 		return nil
 	}
@@ -78,7 +95,7 @@ func snapshotScene(src *scene.Scene, skip []sceneRange) *Bitmap {
 	return &Bitmap{img: img, w: cloned.Width, h: cloned.Height}
 }
 
-func cloneScene(src *scene.Scene, skip []sceneRange, cache map[*scene.Image]*scene.Image) *scene.Scene {
+func cloneScene(src *scene.Scene, skip []sceneRange, cache map[*scene.Image]*scene.Image, spilled map[*scene.Image]bool) *scene.Scene {
 	if src == nil || src.Width <= 0 || src.Height <= 0 {
 		return nil
 	}
@@ -123,8 +140,14 @@ func cloneScene(src *scene.Scene, skip []sceneRange, cache map[*scene.Image]*sce
 	}
 
 	for i := range dst.Ops {
-		if img := dst.Ops[i].Image; img != nil && img.Scene != nil {
-			dst.Ops[i].Image = cloneCanvasImage(img, cache)
+		img := dst.Ops[i].Image
+		if img == nil {
+			continue
+		}
+		if img.Scene != nil {
+			dst.Ops[i].Image = cloneCanvasImage(img, cache, spilled)
+		} else if spilled[img] {
+			dst.Ops[i].Image = cloneRasterImage(img, cache)
 		}
 	}
 
@@ -138,14 +161,40 @@ func cloneScene(src *scene.Scene, skip []sceneRange, cache map[*scene.Image]*sce
 	}
 
 	dst.Stops = slices.Clone(src.Stops)
-	dst.Words = slices.Clone(src.Words)
 	dst.Wide = slices.Clone(src.Wide)
 	if len(src.Effects) > 0 {
 		dst.Effects = slices.Clone(src.Effects)
+		// EffectOp.Uniforms, WideUniforms, and Instances are sub-slices of
+		// src.Words, which the next frame resets and overwrites in place.
+		// Pack fresh copies into dst.Words so snapshots stay immutable.
+		totalWords := 0
 		for i := range dst.Effects {
-			for j, img := range dst.Effects[i].Images {
-				if img != nil && img.Scene != nil {
-					dst.Effects[i].Images[j] = cloneCanvasImage(img, cache)
+			totalWords += len(dst.Effects[i].Uniforms) + len(dst.Effects[i].WideUniforms) + len(dst.Effects[i].Instances)
+		}
+		if totalWords > 0 {
+			dst.Words = make([]uint32, 0, totalWords)
+		}
+		cloneWords := func(w []uint32) []uint32 {
+			if w == nil {
+				return nil
+			}
+			at := len(dst.Words)
+			dst.Words = append(dst.Words, w...)
+			return dst.Words[at : at+len(w) : at+len(w)]
+		}
+		for i := range dst.Effects {
+			fx := &dst.Effects[i]
+			fx.Uniforms = cloneWords(fx.Uniforms)
+			fx.WideUniforms = cloneWords(fx.WideUniforms)
+			fx.Instances = cloneWords(fx.Instances)
+			for j, img := range fx.Images {
+				if img == nil {
+					continue
+				}
+				if img.Scene != nil {
+					fx.Images[j] = cloneCanvasImage(img, cache, spilled)
+				} else if spilled[img] {
+					fx.Images[j] = cloneRasterImage(img, cache)
 				}
 			}
 		}
@@ -158,7 +207,7 @@ func cloneScene(src *scene.Scene, skip []sceneRange, cache map[*scene.Image]*sce
 	return dst
 }
 
-func cloneCanvasImage(orig *scene.Image, cache map[*scene.Image]*scene.Image) *scene.Image {
+func cloneCanvasImage(orig *scene.Image, cache map[*scene.Image]*scene.Image, spilled map[*scene.Image]bool) *scene.Image {
 	if c, ok := cache[orig]; ok {
 		return c
 	}
@@ -173,8 +222,18 @@ func cloneCanvasImage(orig *scene.Image, cache map[*scene.Image]*scene.Image) *s
 	c.Transient = true
 	// Register before recursing to guard against unexpected self-references.
 	cache[orig] = c
-	if cloned := cloneScene(orig.Scene, nil, cache); cloned != nil {
+	if cloned := cloneScene(orig.Scene, nil, cache, spilled); cloned != nil {
 		c.Scene = cloned
 	}
+	return c
+}
+
+func cloneRasterImage(orig *scene.Image, cache map[*scene.Image]*scene.Image) *scene.Image {
+	if c, ok := cache[orig]; ok {
+		return c
+	}
+	c := scene.NewImageRGBA(orig.W, orig.H, slices.Clone(orig.Pixels()))
+	c.Transient = true
+	cache[orig] = c
 	return c
 }

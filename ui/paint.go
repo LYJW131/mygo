@@ -166,7 +166,7 @@ func (e *engine) paint() {
 	}
 	e.prevUnrecorded = append(e.prevUnrecorded[:0], e.unrecorded...)
 	if len(e.snapNext) > 0 {
-		e.snapReady = snapshotScene(cur, e.unrecorded)
+		e.snapReady = snapshotScene(cur, e.unrecorded, e.spilledImages())
 		e.snapDeliver = e.snapNext
 		e.snapNext = nil
 	}
