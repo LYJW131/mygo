@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"image"
 	"os"
+	"runtime"
 	"strings"
 	"unsafe"
 	"weak"
@@ -689,8 +690,14 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	if err := r.draw(s); err != nil {
 		return err
 	}
-	if e := glGetError(); e != glNoError {
-		return fmt.Errorf("gl: drawing failed (error %#x)", e)
+	// On WebGL 2 (js/wasm), gl.getError forces a synchronous GPU-process IPC
+	// round-trip and drains the command buffer at the end of every frame,
+	// serializing CPU and GPU work. Skip the per-frame poll in browsers while
+	// keeping setup/readback checks intact.
+	if runtime.GOOS != "js" {
+		if e := glGetError(); e != glNoError {
+			return fmt.Errorf("gl: drawing failed (error %#x)", e)
+		}
 	}
 	return nil
 }
@@ -836,7 +843,9 @@ func (r *Renderer) drawCanvas(c *scene.Image) error {
 		}
 		glBindFramebuffer(glFramebuffer, t.fb)
 		glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, t.tex, 0)
-		if glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
+		// WebGL 2.0 guarantees RGBA8 texture attachments are color-renderable;
+		// checkFramebufferStatus is a synchronous GPU IPC flush in browsers.
+		if runtime.GOOS != "js" && glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
 			return fmt.Errorf("gl: cannot draw into a %d×%d canvas", c.W, c.H)
 		}
 	}
@@ -1117,7 +1126,7 @@ func (t *target) fit(w, h int) error {
 	}
 	glBindFramebuffer(glFramebuffer, t.fb)
 	glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, t.tex, 0)
-	if glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
+	if runtime.GOOS != "js" && glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
 		return fmt.Errorf("gl: cannot draw into a %d×%d texture", w, h)
 	}
 	t.w, t.h = w, h
@@ -1317,7 +1326,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 		glGetIntegerv(glFramebufferBinding, &fb)
 		glBindFramebuffer(glFramebuffer, r.backdropFB[i])
 		glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, t.tex, 0)
-		done := glCheckFramebufferState(glFramebuffer) == glFramebufferDone
+		done := runtime.GOOS == "js" || glCheckFramebufferState(glFramebuffer) == glFramebufferDone
 		glBindFramebuffer(glFramebuffer, uint32(fb))
 		if !done {
 			return fmt.Errorf("gl: cannot draw into a %d×%d backdrop texture", w, h)
