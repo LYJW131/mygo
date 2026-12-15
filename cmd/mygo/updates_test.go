@@ -834,6 +834,155 @@ func TestWriteDeltas(t *testing.T) {
 	}
 }
 
+// TestWriteDeltasConcurrent verifies that delta generation runs concurrently
+// up to maxDeltaWorkers while preserving deterministic newest-first order in
+// the manifest and returned file list even when bases finish out of order.
+func TestWriteDeltasConcurrent(t *testing.T) {
+	prevMax := maxDeltaWorkers
+	prevProcs := runtime.GOMAXPROCS(2)
+	maxDeltaWorkers = 2
+	t.Cleanup(func() {
+		maxDeltaWorkers = prevMax
+		runtime.GOMAXPROCS(prevProcs)
+	})
+
+	pub, priv, _ := ed25519.GenerateKey(nil)
+	t.Setenv("MYGO_UPDATER_PRIVATE_KEY", base64.StdEncoding.EncodeToString(priv))
+	code := make([]byte, 50_000)
+	for i := range code {
+		code[i] = byte(i * i >> 3)
+	}
+	app := func(dir, version string) []string {
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, "app"), append(slices.Clone(code), version...), 0o755)
+		return []string{"app"}
+	}
+
+	serve := t.TempDir()
+	baseVersions := []string{"1.3.0", "1.2.0", "1.1.0", "1.0.0"}
+	var (
+		mu       sync.Mutex
+		inFlight int
+		peak     int
+		reached  = make(chan struct{})
+		signaled bool
+	)
+	files := http.FileServer(http.Dir(serve))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".tar.gz") {
+			mu.Lock()
+			inFlight++
+			if inFlight > peak {
+				peak = inFlight
+			}
+			if peak >= 2 && !signaled {
+				signaled = true
+				close(reached)
+			}
+			mu.Unlock()
+			defer func() {
+				mu.Lock()
+				inFlight--
+				mu.Unlock()
+			}()
+
+			// Wait briefly for a second archive download to overlap so we prove
+			// concurrent execution without hanging if anything serializes.
+			select {
+			case <-reached:
+			case <-time.After(3 * time.Second):
+			}
+			// Delay the newest base slightly so older bases finish first.
+			if strings.Contains(r.URL.Path, "1.3.0") {
+				time.Sleep(40 * time.Millisecond)
+			}
+		}
+		files.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+
+	published := update.Manifest{Version: baseVersions[0]}
+	for _, v := range baseVersions {
+		dir := filepath.Join(t.TempDir(), v)
+		entries := app(dir, v)
+		var archive bytes.Buffer
+		if err := update.WriteArchive(&archive, dir, entries); err != nil {
+			t.Fatal(err)
+		}
+		name := "app-" + v + ".tar.gz"
+		if err := os.WriteFile(filepath.Join(serve, name), archive.Bytes(), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(archive.Bytes())
+		a := update.Archive{Version: v, URL: srv.URL + "/" + name, Size: int64(archive.Len()), Signature: update.Sign(priv, sum[:])}
+		if v == baseVersions[0] {
+			published.URL, published.Size, published.Signature = a.URL, a.Size, a.Signature
+		} else {
+			published.Previous = append(published.Previous, a)
+		}
+	}
+	data, _ := json.Marshal(published)
+	if err := os.WriteFile(filepath.Join(serve, update.ManifestName("linux-amd64")), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stage := t.TempDir()
+	entries := app(stage, "1.4.0")
+	deltas := len(baseVersions)
+	c := &Config{root: t.TempDir(), Name: "App", Version: "1.4.0", Updates: &Updates{PublicKey: base64.StdEncoding.EncodeToString(pub), URL: srv.URL, Deltas: &deltas}}
+	written, err := writeArchive(c, stage, "linux-amd64", entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	gotPeak := peak
+	mu.Unlock()
+	if gotPeak != 2 {
+		t.Errorf("peak concurrent delta downloads = %d, want 2", gotPeak)
+	}
+
+	var m update.Manifest
+	raw, err := os.ReadFile(written[len(written)-1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	var gotFrom []string
+	for _, d := range m.Deltas {
+		gotFrom = append(gotFrom, d.From)
+	}
+	if !slices.Equal(gotFrom, baseVersions) {
+		t.Fatalf("delta order = %v, want %v", gotFrom, baseVersions)
+	}
+	// written holds [archive, delta0..delta3, manifest] in deterministic order.
+	if len(written) != len(baseVersions)+2 {
+		t.Fatalf("written count = %d, want %d: %v", len(written), len(baseVersions)+2, written)
+	}
+	for i, d := range m.Deltas {
+		if filepath.Base(written[i+1]) != filepath.Base(d.URL) {
+			t.Errorf("written[%d] = %s, want %s", i+1, filepath.Base(written[i+1]), filepath.Base(d.URL))
+		}
+		oldDir := filepath.Join(t.TempDir(), "old")
+		app(oldDir, d.From)
+		f, err := os.Open(written[i+1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(t.TempDir(), "new")
+		err = update.ApplyDelta(f, d.Size, d.From, "1.4.0", oldDir, out)
+		f.Close()
+		if err != nil {
+			t.Fatalf("apply delta from %s: %v", d.From, err)
+		}
+		if b, _ := os.ReadFile(filepath.Join(out, "app")); !bytes.Equal(b, append(slices.Clone(code), "1.4.0"...)) {
+			t.Errorf("delta from %s reconstructed wrong app", d.From)
+		}
+	}
+}
+
 func TestPublishGitHub(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a shell script as gh")

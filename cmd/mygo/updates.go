@@ -16,9 +16,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/internal/update"
@@ -434,6 +436,11 @@ func writeSigned(path string, keys *signingKeys, file update.File, write func(io
 	return info.Size(), update.Sign(keys.ed25519, digest), update.SignFile(keys.ed25519, file, digest), sigs, nil
 }
 
+// maxDeltaWorkers bounds concurrent delta builds so a large updates.deltas
+// does not multiply bsdiff's memory use (about 10x the executable size per
+// worker) past a CI runner's RAM.
+var maxDeltaWorkers = 4
+
 // writeDeltas makes delta updates to the app of target in stage from the
 // n versions before it, as Sparkle does: the version of the published
 // manifest of target and those it lists as previous, whose archives it
@@ -485,28 +492,70 @@ func writeDeltas(c *Config, key *signingKeys, stage, target string, entries []st
 		newDir, newEntries = filepath.Join(stage, entries[0]), nil
 	}
 	get := c.archiveGetter()
+	slug := c.slug()
+	file := update.File{App: c.Identifier, Target: target, Version: c.Version}
+
+	type deltaResult struct {
+		path   string
+		delta  update.Delta
+		err    error
+		escape bool
+		tooBig bool
+	}
+	results := make([]deltaResult, len(bases))
+	workers := min(len(bases), max(1, runtime.GOMAXPROCS(0)))
+	if maxDeltaWorkers > 0 {
+		workers = min(workers, maxDeltaWorkers)
+	}
+	jobs := make(chan int, len(bases))
+	for i := range bases {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				base := bases[i]
+				name := slug + "-" + base.Version + "-to-" + c.Version + "-" + target + ".delta"
+				path, inside := deltaPath(stage, name)
+				if !inside {
+					results[i] = deltaResult{escape: true}
+					continue
+				}
+				d, err := writeDelta(get, key, base, filepath.Join(work, strconv.Itoa(i)), path, file, newDir, newEntries)
+				switch {
+				case err != nil:
+					results[i] = deltaResult{err: err}
+				case d.Size >= m.Size:
+					os.Remove(path)
+					results[i] = deltaResult{tooBig: true}
+				default:
+					d.URL = c.updateFile(name, false)
+					results[i] = deltaResult{path: path, delta: d}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
 	var files []string
 	for i, base := range bases {
-		name := c.slug() + "-" + base.Version + "-to-" + c.Version + "-" + target + ".delta"
-		path, inside := deltaPath(stage, name)
-		if !inside {
-			warnf("No delta update from %s for %s: its delta path escapes the staging directory", base.Version, target)
-			continue
-		}
-		d, err := writeDelta(get, key, base, filepath.Join(work, strconv.Itoa(i)), path, update.File{App: c.Identifier, Target: target, Version: c.Version}, newDir, newEntries)
+		res := results[i]
 		switch {
-		case err != nil:
-			warnf("No delta update from %s for %s: %v", base.Version, target, err)
-			continue
-		case d.Size >= m.Size:
-			os.Remove(path)
+		case res.escape:
+			warnf("No delta update from %s for %s: its delta path escapes the staging directory", base.Version, target)
+		case res.err != nil:
+			warnf("No delta update from %s for %s: %v", base.Version, target, res.err)
+		case res.tooBig:
 			logf("No delta update from %s for %s: it is not smaller than the archive", base.Version, target)
-			continue
+		default:
+			m.Deltas = append(m.Deltas, res.delta)
+			files = append(files, res.path)
+			logf("Made the delta update from %s for %s: %s, instead of %s", base.Version, target, formatSize(res.delta.Size), formatSize(m.Size))
 		}
-		d.URL = c.updateFile(name, false)
-		m.Deltas = append(m.Deltas, d)
-		files = append(files, path)
-		logf("Made the delta update from %s for %s: %s, instead of %s", base.Version, target, formatSize(d.Size), formatSize(m.Size))
 	}
 	return files, nil
 }
@@ -530,6 +579,7 @@ func writeDelta(get archiveGetter, key *signingKeys, base update.Archive, work, 
 	if err := os.MkdirAll(work, 0o755); err != nil {
 		return update.Delta{}, err
 	}
+	defer os.RemoveAll(work)
 	archive := filepath.Join(work, "archive.tar.gz")
 	if err := fetchSigned(get, base.URL, base.Size, base.Signature, key.ed25519.Public().(ed25519.PublicKey), archive); err != nil {
 		return update.Delta{}, err
