@@ -446,11 +446,11 @@ float4 stopsAt(float4 c2, float t, bool lab) {
 	return float4(saturate(fromOklab(lerp(ap.yzw * a.a, bp.yzw * b.a, f) / alpha)) * alpha, alpha);
 }
 
-// paint returns the premultiplied color at p of plain color, a gradient
+// paintColor returns the premultiplied color at p of plain color, a gradient
 // mixed in sRGB (1) or Oklab (2), stripes (3), or a gradient of stops,
 // linear (4, 5), conic (6, 7) or radial (8, 9), mixed in sRGB or in
 // Oklab, as scene.Paint says.
-float4 paint(float2 p, float mode, float4 rect, float4 c1, float4 c2, float4 g) {
+float4 paintColor(float2 p, float mode, float4 rect, float4 c1, float4 c2, float4 g) {
 	if (mode < 0.5) {
 		return premul(c1);
 	}
@@ -482,6 +482,19 @@ float4 paint(float2 p, float mode, float4 rect, float4 c1, float4 c2, float4 g) 
 	float phase = s - g.w * floor(s / g.w);
 	float cov = coverage(min(max(-phase, phase - g.z), g.w - phase));
 	return premul(c1) * cov + premul(c2) * (1 - cov);
+}
+
+// A common half-level of interleaved gradient noise before 8-bit blending
+// preserves fractional steps. Anchor it to the destination pixel, even on
+// transformed paths. Keep alpha and the limits of premultiplied RGB intact.
+float4 paint(float2 p, float2 pixel, float mode, float4 rect, float4 c1, float4 c2, float4 g) {
+	float4 c = paintColor(p, mode, rect, c1, c2, g);
+	if (mode < 0.5 || (mode > 2.5 && mode < 3.5)) {
+		return c;
+	}
+	float n = (frac(52.982919 * frac(dot(pixel, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+	float3 room = min(c.rgb, c.aaa - c.rgb);
+	return float4(c.rgb + clamp(n.xxx, -room, room), c.a);
 }
 
 // dash returns how much of a dashed border shows at p: each side, which
@@ -541,7 +554,7 @@ PSOut ps(VSOut i) {
 		// params.y: 1 dashes the border, 2 paints it with the gradient (the
 		// inside with plain color), 3 both.
 		bool borderPaint = i.params.y > 1.5;
-		float4 pc = paint(i.pt.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
+		float4 pc = paint(i.pt.xy, i.pos.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
 		res = (borderPaint ? premul(i.color) : pc) * outer;
 		float4 bw = i.widths; // top, right, bottom, left
 		if (any(bw > 0)) {
@@ -575,7 +588,7 @@ PSOut ps(VSOut i) {
 		}
 		res = premul(i.color) * s;
 	} else if (kind < 2.5) {
-		float4 c = paint(i.pt.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
+		float4 c = paint(i.pt.xy, i.pos.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
 		float cov = glyphArea ? sampleGlyphArea(maskTex, i.pt.zw, i.widths, dtex).r
 							  : sampleLocal(maskTex, i.pt.zw, i.widths, i.transform0.w).r;
 		res = c * textCoverage(cov, unpremul(c), i.inner.x, i.inner.y, i.radii) * (glyphArea ? 1 : glyphCov);
@@ -602,7 +615,7 @@ PSOut ps(VSOut i) {
 		}
 		res = tint(res, i.color) * localCoverage(i.pt.xy, i.rect, i.radii, i.transform0.w, fr);
 	} else {
-		float4 c = paint(i.pt.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
+		float4 c = paint(i.pt.xy, i.pos.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
 		float3 straight = unpremul(c);
 		if (i.transform0.w > 0.5) {
 			float3 rgb = glyphArea ? sampleGlyphArea(colorTex, i.pt.zw, i.widths, dtex).rgb

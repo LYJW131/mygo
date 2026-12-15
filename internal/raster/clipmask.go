@@ -181,7 +181,7 @@ func newClipMasking(c *scene.ClipShape) clipMasking {
 func (m *clipMasking) at(x, y float32) float32 {
 	a := float32(1)
 	if !m.paint.solid() {
-		a = m.paint.at(x, y)[3]
+		a = m.paint.colorAt(x, y)[3]
 	}
 	if m.img != nil {
 		d := m.dst

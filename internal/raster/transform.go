@@ -321,7 +321,7 @@ func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.Bac
 			case scene.OpFill:
 				var fc [4]float32
 				if pt.visible() {
-					fc = pt.at(lx, ly)
+					fc = pt.pixel(lx, ly, wx, wy)
 				}
 				if !hasBorder {
 					blend(p, fc, cov*clip)
@@ -335,7 +335,7 @@ func (r *renderer) transformed(op *scene.Op, px scene.EffectPixels, b *scene.Bac
 				if op.Dashed {
 					bc *= dash(op.Rect, bw, lx, ly)
 				}
-				blendFilled(p, fc, cov, borderAt(bp, border, op.BorderColor, lx, ly), bc, clip)
+				blendFilled(p, fc, cov, borderAt(bp, border, op.BorderColor, lx, ly, wx, wy), bc, clip)
 			case scene.OpImage:
 				if image == nil {
 					continue
@@ -499,7 +499,7 @@ func (r *renderer) transformedGlyphs(op *scene.Op) {
 
 				tint := g.Color.Premul(1)
 				if pt != nil {
-					tint = pt.at(lx, ly)
+					tint = pt.pixel(lx, ly, wx, wy)
 				}
 				p := r.dst.Pix[y*r.dst.Stride+4*x:][:4]
 				if g.Colored {

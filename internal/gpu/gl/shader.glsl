@@ -448,11 +448,11 @@ vec4 stopsAt(vec4 c2, float t, bool lab) {
 	return vec4(clamp(fromOklab(mix(ap.yzw * a.a, bp.yzw * b.a, f) / alpha), 0.0, 1.0) * alpha, alpha);
 }
 
-// paint returns the premultiplied color at p of plain color, a gradient
+// paintColor returns the premultiplied color at p of plain color, a gradient
 // mixed in sRGB (1) or Oklab (2), stripes (3), or a gradient of stops,
 // linear (4, 5), conic (6, 7) or radial (8, 9), mixed in sRGB or in
 // Oklab, as scene.Paint says.
-vec4 paint(vec2 p, float mode, vec4 rect, vec4 c1, vec4 c2, vec4 g) {
+vec4 paintColor(vec2 p, float mode, vec4 rect, vec4 c1, vec4 c2, vec4 g) {
 	if (mode < 0.5) {
 		return premul(c1);
 	}
@@ -484,6 +484,19 @@ vec4 paint(vec2 p, float mode, vec4 rect, vec4 c1, vec4 c2, vec4 g) {
 	float phase = s - g.w * floor(s / g.w);
 	float cov = coverage(min(max(-phase, phase - g.z), g.w - phase));
 	return premul(c1) * cov + premul(c2) * (1.0 - cov);
+}
+
+// A common half-level of interleaved gradient noise before 8-bit blending
+// preserves fractional steps. Anchor it to the destination pixel, even on
+// transformed paths. Keep alpha and the limits of premultiplied RGB intact.
+vec4 paint(vec2 p, vec2 pixel, float mode, vec4 rect, vec4 c1, vec4 c2, vec4 g) {
+	vec4 c = paintColor(p, mode, rect, c1, c2, g);
+	if (mode < 0.5 || (mode > 2.5 && mode < 3.5)) {
+		return c;
+	}
+	float n = (fract(52.982919 * fract(dot(pixel, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+	vec3 room = min(c.rgb, c.aaa - c.rgb);
+	return vec4(c.rgb + clamp(vec3(n), -room, room), c.a);
 }
 
 // dash returns how much of a dashed border shows at p: each side, which
@@ -550,7 +563,7 @@ void main() {
 		// modeOf(): 1 dashes the border, 2 paints it with the gradient (the
 		// inside with plain color), 3 both.
 		bool borderPaint = modeOf() > 1.5;
-		vec4 pc = paint(p, vParam, vRect, vColor, vColor2, vGrad);
+		vec4 pc = paint(p, vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y), vParam, vRect, vColor, vColor2, vGrad);
 		res = (borderPaint ? premul(vColor) : pc) * outer;
 		vec4 bw = vWidths; // top, right, bottom, left
 		if (any(greaterThan(bw, vec4(0.0)))) {
@@ -601,7 +614,7 @@ void main() {
 		return;
 	}
 	if (kind < 2.5) {
-		vec4 c = paint(p, vParam, vRect, vColor, vColor2, vGrad);
+		vec4 c = paint(p, vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y), vParam, vRect, vColor, vColor2, vGrad);
 		res = c *
 			  textCoverage(sampleLocal(uMask, tex, vWidths, transformedAA()).r, unpremul(c), vInner.x, vInner.y,
 						   vRadii) *
@@ -649,7 +662,7 @@ void main() {
 		return;
 	}
 	{
-		vec4 c = paint(p, vParam, vRect, vColor, vColor2, vGrad);
+		vec4 c = paint(p, vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y), vParam, vRect, vColor, vColor2, vGrad);
 		vec3 straight = unpremul(c);
 		if (transformedAA() > 0.5) {
 			vec3 rgb = sampleLocal(uColor, tex, vWidths, 1.0).rgb;

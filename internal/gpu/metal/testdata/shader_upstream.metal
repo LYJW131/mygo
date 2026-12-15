@@ -487,6 +487,19 @@ float4 paint(float2 p, float mode, float4 rect, float4 c1, float4 c2, float4 g, 
 	return premul(c1) * cov + premul(c2) * (1.0f - cov);
 }
 
+// The fork's one intentional difference in the reference scenes is gradient
+// rounding in a BGRA8 target. Keep paint and the rest of the reference intact
+// and make that adjustment here, before the old shader applies coverage.
+float4 referencePaint(float2 pixel, float2 p, float mode, float4 rect, float4 c1, float4 c2, float4 g, bool wide) {
+	float4 c = paint(p, mode, rect, c1, c2, g, wide);
+	if (!wide && mode >= 1.0f && mode <= 2.0f) {
+		float threshold = fract(52.982919f * fract(dot(pixel, float2(0.06711056f, 0.00583715f))));
+		float3 limit = min(c.rgb, c.aaa - c.rgb);
+		c.rgb += clamp(float3((threshold - 0.5f) / 255.0f), -limit, limit);
+	}
+	return c;
+}
+
 // dash returns how much of a dashed border shows at p: each side, which
 // the pixel belongs to when it is nearest that side's edge in widths of
 // its border, has an odd number of dashes and gaps of equal length, about
@@ -543,7 +556,7 @@ fragment PSOut ps(VSOut v [[stage_in]], const device Inst *insts [[buffer(0)]],
 	float glyphCov = i.transform0.w > 0.5f ? localCoverage(v.p, i.rect, float4(0.0f), 1.0f, fr) : 1.0f;
 	if (kind < 0.5f) {
 		float outer = localCoverage(v.p, i.rect, i.radii, i.transform0.w, fr);
-		res = paint(v.p, i.params.z, i.rect, i.color, i.color2, i.grad, wide) * outer;
+		res = referencePaint(v.pos.xy, v.p, i.params.z, i.rect, i.color, i.color2, i.grad, wide) * outer;
 		float4 bw = i.uv; // top, right, bottom, left
 		if (any(bw > 0.0f)) {
 			float4 ir = float4(i.rect.xy + bw.wx, i.rect.zw - bw.yz - bw.wx);
@@ -574,7 +587,7 @@ fragment PSOut ps(VSOut v [[stage_in]], const device Inst *insts [[buffer(0)]],
 		}
 		res = premul(i.color) * s;
 	} else if (kind < 2.5f) {
-		float4 c = paint(v.p, i.params.z, i.rect, i.color, i.color2, i.grad, wide);
+		float4 c = referencePaint(v.pos.xy, v.p, i.params.z, i.rect, i.color, i.color2, i.grad, wide);
 		res = c *
 			  textCoverage(sampleLocal(maskTex, samp, v.tex, i.uv, i.transform0.w).r, unpremul(c), i.inner.x,
 						   i.inner.y, i.radii) *
@@ -588,7 +601,7 @@ fragment PSOut ps(VSOut v [[stage_in]], const device Inst *insts [[buffer(0)]],
 		}
 		res = tint(res, i.color) * localCoverage(v.p, i.rect, i.radii, i.transform0.w, fr);
 	} else {
-		float4 c = paint(v.p, i.params.z, i.rect, i.color, i.color2, i.grad, wide);
+		float4 c = referencePaint(v.pos.xy, v.p, i.params.z, i.rect, i.color, i.color2, i.grad, wide);
 		float3 straight = unpremul(c);
 		if (i.transform0.w > 0.5f) {
 			float3 rgb = sampleLocal(colorTex, samp, v.tex, i.uv, 1.0f).rgb;

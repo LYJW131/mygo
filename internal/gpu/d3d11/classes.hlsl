@@ -118,7 +118,7 @@ ClassPS classps(ClassOut i) {
 		// params.y: 1 dashes the border, 2 paints it with the gradient (the
 		// inside with plain color), 3 both.
 		bool borderPaint = i.params.y > 1.5;
-		float4 pc = paint(p, i.params.z, i.rect, i.color, i.color2, i.grad);
+		float4 pc = paint(p, i.pos.xy, i.params.z, i.rect, i.color, i.color2, i.grad);
 		res = (borderPaint ? premul(i.color) : pc) * outer;
 		float4 bw = i.widths; // top, right, bottom, left
 		[branch] if (any(bw > 0)) {
@@ -179,7 +179,7 @@ ClassPS classps(ClassOut i) {
 	[branch] if (IS(4, kind > 1.5 && kind < 2.5)) {
 		float4 c = premul(i.color);
 		[branch] if (i.params.z > 0.5) {
-			c = paint(p, i.params.z, float4(0, 0, 0, 0), i.color, i.color2, i.grad);
+			c = paint(p, i.pos.xy, i.params.z, float4(0, 0, 0, 0), i.color, i.color2, i.grad);
 		}
 		res = c * textCoverage(maskTex.SampleLevel(samp, i.pt.zw, 0).r, unpremul(c), i.inner.x, i.inner.y, i.radii);
 	}
@@ -213,7 +213,7 @@ ClassPS classps(ClassOut i) {
 	[branch] if (IS(5, kind > 4.5)) {
 		float4 c = premul(i.color);
 		[branch] if (i.params.z > 0.5) {
-			c = paint(p, i.params.z, float4(0, 0, 0, 0), i.color, i.color2, i.grad);
+			c = paint(p, i.pos.xy, i.params.z, float4(0, 0, 0, 0), i.color, i.color2, i.grad);
 		}
 		float3 straight = unpremul(c);
 		float3 a = subpixelCoverage(colorTex.SampleLevel(samp, i.pt.zw, 0).rgb, straight, i.inner.x, i.inner.y, i.radii);

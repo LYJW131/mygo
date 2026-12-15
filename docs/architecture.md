@@ -5143,7 +5143,13 @@ closed window is retained.
   builder fills each frame (`Builder.Stops`, two texels a stop: its
   color, then its place and its color in Oklab), bound to texture 9 (t10
   in Direct3D), from which the shaders' `stopsAt` mixes them as
-  `internal/raster` does. Each renderer draws scenes offscreen for
+  `internal/raster` does. Before blending a gradient into an eight-bit
+  target, all renderers offset its premultiplied RGB by the same fraction
+  of a level (up to half either way, bounded by zero and alpha). Interleaved
+  gradient noise chooses it at the destination pixel, independent of time
+  and transforms, so that a slow ramp shows intermediate levels without
+  shimmer. This leaves alpha, clip masks and float16 targets unchanged.
+  Each renderer draws scenes offscreen for
   the tests of packages defining effects (`RenderOffscreen`,
   `NewOffscreen`).
 - **Canvases** (`scene.NewCanvas`, `ui.Canvas`) are images drawn from a

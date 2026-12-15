@@ -851,7 +851,29 @@ func (p *painter) visible() bool {
 }
 
 // at returns the fill at a pixel center.
-func (p *painter) at(px, py float32) [4]float32 {
+func (p *painter) at(x, y float32) [4]float32 {
+	return p.pixel(x, y, x, y)
+}
+
+// pixel samples at local coordinates but keeps interleaved gradient noise
+// on the destination's pixel grid, as the GPU renderers do. A half-level
+// before rounding preserves fractional steps without changing the alpha.
+func (p *painter) pixel(px, py, x, y float32) [4]float32 {
+	c := p.colorAt(px, py)
+	if p.paint == scene.PaintSolid || p.paint == scene.PaintStripes {
+		return c
+	}
+	f := x*0.06711056 + y*0.00583715
+	f = 52.982919 * (f - float32(math.Floor(float64(f))))
+	n := (f - float32(math.Floor(float64(f))) - 0.5) / 255
+	for i := range 3 {
+		room := min(c[i], c[3]-c[i])
+		c[i] += min(max(n, -room), room)
+	}
+	return c
+}
+
+func (p *painter) colorAt(px, py float32) [4]float32 {
 	switch p.paint {
 	case scene.PaintSolid:
 		return p.c1
@@ -1126,7 +1148,7 @@ func (r *renderer) fill(op *scene.Op) {
 			}
 			var bcol [4]float32
 			if bc > 0 {
-				bcol = borderAt(bp, border, op.BorderColor, px, py)
+				bcol = borderAt(bp, border, op.BorderColor, px, py, px, py)
 			}
 			blendFilled(p, fc, oc, bcol, max(bc, 0), clipCov)
 		}
@@ -1136,11 +1158,11 @@ func (r *renderer) fill(op *scene.Op) {
 // borderAt returns the color of a border at a pixel center: border, or,
 // painted with a gradient (bp), the gradient's color there times
 // BorderColor, straight.
-func borderAt(bp *painter, border [4]float32, c scene.Color, px, py float32) [4]float32 {
+func borderAt(bp *painter, border [4]float32, c scene.Color, px, py, x, y float32) [4]float32 {
 	if bp == nil {
 		return border
 	}
-	g := bp.at(px, py)
+	g := bp.pixel(px, py, x, y)
 	k := [4]float32{float32(c.R) / 255, float32(c.G) / 255, float32(c.B) / 255, float32(c.A) / 255}
 	return [4]float32{g[0] * k[0] * k[3], g[1] * k[1] * k[3], g[2] * k[2] * k[3], g[3] * k[3]}
 }

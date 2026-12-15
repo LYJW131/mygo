@@ -10,18 +10,21 @@ import (
 // (GradientFill) and a rectangle a Draw paints (FillGradient) alike.
 func TestGradientValue(t *testing.T) {
 	g := LinearGradient{From: gRed, To: gBlue, Angle: 90}
-	tt := NewTester(func() {
-		Row().Children(func() {
-			sized(60, 40, GradientFill(g))
-			Box().Style(style.Width(60), style.Height(40)).Draw(func(p *Painter, r Rect) {
-				p.FillGradient(r, g, 0)
-			})
+	// Compare the same destination pixels so both use the same thresholds.
+	el := NewTester(func() { sized(60, 40, GradientFill(g)) }, 60, 40)
+	defer el.Close()
+	draw := NewTester(func() {
+		Box().Style(style.Width(60), style.Height(40)).Draw(func(p *Painter, r Rect) {
+			p.FillGradient(r, g, 0)
 		})
-	}, 120, 40)
-	img := tt.Image()
-	for _, x := range []int{2, 30, 57} {
-		if a, b := img.RGBAAt(x, 20), img.RGBAAt(60+x, 20); a != b {
-			t.Errorf("at %d across: the element %v, the drawing %v, want the same", x, a, b)
+	}, 60, 40)
+	defer draw.Close()
+	img, other := el.Image(), draw.Image()
+	for y := range 40 {
+		for x := range 60 {
+			if a, b := img.RGBAAt(x, y), other.RGBAAt(x, y); a != b {
+				t.Fatalf("at (%d,%d): the element %v, the drawing %v, want the same", x, y, a, b)
+			}
 		}
 	}
 	if c := img.RGBAAt(2, 20); !redPx(c) {

@@ -560,13 +560,13 @@ float4 stopsAt(texture2d<float> stops, float4 c2, float t, bool oklab, bool wide
 	return float4((wide ? rgb : saturate(rgb)) * alpha, alpha);
 }
 
-// paint returns the premultiplied color at p of plain color, a gradient
+// paintColor returns the premultiplied color at p of plain color, a gradient
 // mixed in sRGB (1) or Oklab (2), stripes (3), or a gradient of stops,
 // linear (4, 5), conic (6, 7) or radial (8, 9), mixed in sRGB or in
 // Oklab, as scene.Paint says. In a target that keeps colors outside the
 // sRGB gamut (wide, extended sRGB), an Oklab gradient keeps those its mix
 // has, which others clamp.
-float4 paint(float2 p, float mode, float4 rect, float4 c1, float4 c2, float4 g, bool wide, texture2d<float> stops) {
+float4 paintColor(float2 p, float mode, float4 rect, float4 c1, float4 c2, float4 g, bool wide, texture2d<float> stops) {
 	if (mode < 0.5f) {
 		return premul(c1);
 	}
@@ -602,6 +602,19 @@ float4 paint(float2 p, float mode, float4 rect, float4 c1, float4 c2, float4 g, 
 	float phase = s - g.w * floor(s / g.w);
 	float cov = coverage(min(max(-phase, phase - g.z), g.w - phase));
 	return premul(c1) * cov + premul(c2) * (1.0f - cov);
+}
+
+// A common half-level of interleaved gradient noise before 8-bit blending
+// preserves fractional steps. Anchor it to the destination pixel, even on
+// transformed paths. Keep alpha and the limits of premultiplied RGB intact.
+float4 paint(float2 p, float2 pixel, float mode, float4 rect, float4 c1, float4 c2, float4 g, bool wide, texture2d<float> stops) {
+	float4 c = paintColor(p, mode, rect, c1, c2, g, wide, stops);
+	if (wide || mode < 0.5 || (mode > 2.5 && mode < 3.5)) {
+		return c;
+	}
+	float n = (fract(52.982919 * fract(dot(pixel, float2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
+	float3 room = min(c.rgb, c.aaa - c.rgb);
+	return float4(c.rgb + clamp(float3(n), -room, room), c.a);
 }
 
 // dash returns how much of a dashed border shows at p: each side, which
@@ -669,7 +682,7 @@ fragment PSOut ps(VSOut v [[stage_in]], const device Inst *insts [[buffer(0)]],
 			// params.y: 1 dashes the border, 2 paints it with the gradient
 			// (the inside with plain color), 3 both.
 			bool borderPaint = i.params.y > 1.5f;
-			float4 pc = paint(v.p, i.params.z, i.rect, i.color, i.color2, i.grad, wide, stopsTex);
+			float4 pc = paint(v.p, v.pos.xy, i.params.z, i.rect, i.color, i.color2, i.grad, wide, stopsTex);
 			res = (borderPaint ? premul(i.color) : pc) * outer;
 			float4 bw = i.uv; // top, right, bottom, left
 			if (any(bw > 0.0f)) {
@@ -702,7 +715,7 @@ fragment PSOut ps(VSOut v [[stage_in]], const device Inst *insts [[buffer(0)]],
 			}
 			res = premul(i.color) * s;
 		} else if (kGlyph && kind < 2.5f) {
-			float4 c = paint(v.p, i.params.z, i.rect, i.color, i.color2, i.grad, wide, stopsTex);
+			float4 c = paint(v.p, v.pos.xy, i.params.z, i.rect, i.color, i.color2, i.grad, wide, stopsTex);
 			res = c *
 				  textCoverage(sampleLocal(maskTex, samp, v.tex, i.uv, i.transform0.w).r, unpremul(c), i.inner.x,
 							   i.inner.y, i.radii) *
@@ -734,7 +747,7 @@ fragment PSOut ps(VSOut v [[stage_in]], const device Inst *insts [[buffer(0)]],
 			}
 			res = tint(res, i.color) * localCoverage(v.p, i.rect, i.radii, i.transform0.w, fr);
 		} else if (kSubpixel) {
-			float4 c = paint(v.p, i.params.z, i.rect, i.color, i.color2, i.grad, wide, stopsTex);
+			float4 c = paint(v.p, v.pos.xy, i.params.z, i.rect, i.color, i.color2, i.grad, wide, stopsTex);
 			float3 straight = unpremul(c);
 			if (kTransformed && i.transform0.w > 0.5f) {
 				float3 rgb = sampleLocal(colorTex, samp, v.tex, i.uv, 1.0f).rgb;

@@ -1044,7 +1044,8 @@ var upstreamShader string
 
 // TestMatchesTheUpstreamShader draws every identity case with the renderer as it
 // is, every optimization on, and with the shader of upstream f2eca9f7 (a copy in
-// testdata, compiled when the test runs) and a builder that does none of
+// testdata with the same 8-bit gradient rounding, compiled at test time)
+// and a builder that does none of
 // them (no cull, no splits, no opaque cores, no classes, no clip skip), in BGRA8
 // and float16 targets, and requires the same bytes. It guards what the
 // knob-against-knob tests cannot: the restructured plain path, the early return
