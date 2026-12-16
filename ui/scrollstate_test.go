@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/style"
 )
 
@@ -319,6 +320,37 @@ func TestScrollAnchoredDuringReflow(t *testing.T) {
 			if im.RGBAAt(8, want-1).R != 0 || im.RGBAAt(8, want).R != 255 {
 				t.Fatalf("scale %v, scroll %v: stationary edge moved from pixel %d", scale, scroll.Y(), want)
 			}
+		}
+	}
+}
+
+// A soft layer should move by the exact scroll delta. Snapping it like
+// crisp ink stalls for several frames before a final one-pixel jump.
+func TestFractionalScrollMovesBlurredLayerContinuously(t *testing.T) {
+	scroll := NewScrollState()
+	tt := NewTester(func() {
+		ScrollView().FractionalScroll().TrackScroll(scroll).Style(style.Height(60)).Children(func() {
+			Box().Style(style.Height(16))
+			Box().Blur(2).Style(style.Width(30), style.Height(24), style.Background(gRed))
+			Box().Style(style.Height(120))
+		})
+	}, 80, 60)
+	defer tt.Close()
+	var first float32
+	for i := range 9 {
+		delta := float32(i) / 8
+		scroll.ScrollTo(0, delta)
+		tt.Frame()
+		j := slices.IndexFunc(tt.h.last.Ops, func(op scene.Op) bool { return op.Kind == scene.OpImage && op.Blur > 0 })
+		if j < 0 {
+			t.Fatal("missing blur layer")
+		}
+		y := tt.h.last.Ops[j].Rect.Y
+		if i == 0 {
+			first = y
+		}
+		if y != first-delta {
+			t.Fatalf("scroll by %v shifted the layer by %v", delta, first-y)
 		}
 	}
 }

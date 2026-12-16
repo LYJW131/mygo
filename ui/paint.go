@@ -203,6 +203,8 @@ type Painter struct {
 	// it (posedClip), and the clips inside the pose narrow it.
 	clip  Rect
 	reuse bool
+	// fractional keeps soft layers at the scroll view's subpixel position.
+	fractional bool
 	// culls counts what was left out of the scene for being out of view,
 	// which tells whether a node painted whole.
 	culls int
@@ -833,9 +835,11 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 		p.pushClipRadii(inner, innerRadii)
 	}
 	outer, outerXF, outerStretch := p.clip, p.xf, p.stretch
+	outerFractional := p.fractional
 	if clips {
 		p.clip = p.clip.Intersect(st.clipTo(box))
 		if xe := e.ext[id]; xe != nil {
+			p.fractional = p.fractional || xe.fractionalScroll
 			sx, sy := xe.scrollX+xe.overX, xe.scrollY+xe.overY
 			if !xe.fractionalScroll && !p.xf.Set && p.scale > 0 {
 				sx = round(sx*p.scale) / p.scale
@@ -893,6 +897,7 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 		e.rules.dividers(p, id, box, st, xe.rules.dividers)
 	}
 	p.clip, p.xf, p.stretch = outer, outerXF, outerStretch
+	p.fractional = outerFractional
 	if clips {
 		bars := float32(1)
 		if e.touch != nil {

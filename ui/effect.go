@@ -582,11 +582,23 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 		q, still = p.layerScale(id, Rect{x, y, n.w, n.h}, side)
 	}
 	s := p.scale * q
-	x0 := float32(math.Floor(float64((x - m.X) * s)))
-	y0 := float32(math.Floor(float64((y - m.Y) * s)))
-	x1 := float32(math.Ceil(float64((x + n.w + m.X) * s)))
-	y1 := float32(math.Ceil(float64((y + n.h + m.Y) * s)))
-	w, h := int(x1-x0), int(y1-y0)
+	var x0, y0 float32
+	var w, h int
+	if p.fractional && st.blur > 0 && st.fx == nil {
+		// Keep the ink at a fixed position inside the blurred image and
+		// translate the image by the full distance. Snapping either the
+		// image or its ink first would turn small steps into jumps.
+		mx, my := math.Ceil(float64(m.X*s)), math.Ceil(float64(m.Y*s))
+		x0, y0 = x*s-float32(mx), y*s-float32(my)
+		w = 2*int(mx) + int(math.Ceil(float64(n.w*s)))
+		h = 2*int(my) + int(math.Ceil(float64(n.h*s)))
+	} else {
+		x0 = float32(math.Floor(float64((x - m.X) * s)))
+		y0 = float32(math.Floor(float64((y - m.Y) * s)))
+		x1 := float32(math.Ceil(float64((x + n.w + m.X) * s)))
+		y1 := float32(math.Ceil(float64((y + n.h + m.Y) * s)))
+		w, h = int(x1-x0), int(y1-y0)
+	}
 	if w <= 0 || h <= 0 || w > maxEffectLayer || h > maxEffectLayer {
 		return false
 	}
