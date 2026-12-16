@@ -9,6 +9,11 @@ import (
 
 func TestStapleRetrying(t *testing.T) {
 	network := errors.New("xcrun stapler staple A.app: exit status 68\nError Domain=NSURLErrorDomain Code=-1005 \"The network connection was lost.\"\nCloudKit's response is inconsistent with expections: (null)")
+	dnsNotFound := errors.New("xcrun stapler staple A.app: exit status 68\nerror is Error Domain=NSURLErrorDomain Code=-1003 \"A server with the specified hostname could not be found.\" UserInfo={NSErrorFailingURLStringKey=https://api.apple-cloudkit.com/database/1/com.apple.gk.ticket-delivery/production/public/records/lookup}\nCloudKit's response is inconsistent with expections: (null)")
+	timedOut := errors.New("xcrun stapler staple A.app: exit status 68\nError Domain=NSURLErrorDomain Code=-1001 \"The request timed out.\"")
+	cannotConnect := errors.New("xcrun stapler staple A.app: exit status 68\nError Domain=NSURLErrorDomain Code=-1004 \"Could not connect to the server.\"")
+	dnsFailed := errors.New("xcrun stapler staple A.app: exit status 68\nError Domain=NSURLErrorDomain Code=-1006 \"A server with the specified hostname could not be found.\"")
+	offline := errors.New("xcrun stapler staple A.app: exit status 68\nError Domain=NSURLErrorDomain Code=-1009 \"The Internet connection appears to be offline.\"")
 	last := errors.New(network.Error() + "\nlast attempt's complete output")
 	ticket := errors.New("xcrun stapler staple A.app: exit status 65\nCould not find ticket for this application")
 	tests := []struct {
@@ -18,6 +23,11 @@ func TestStapleRetrying(t *testing.T) {
 	}{
 		{"first success", []error{nil}, nil},
 		{"network then success", []error{network, nil}, []time.Duration{2 * time.Second}},
+		{"dns not found then success", []error{dnsNotFound, nil}, []time.Duration{2 * time.Second}},
+		{"timed out then success", []error{timedOut, nil}, []time.Duration{2 * time.Second}},
+		{"cannot connect then success", []error{cannotConnect, nil}, []time.Duration{2 * time.Second}},
+		{"dns failed then success", []error{dnsFailed, nil}, []time.Duration{2 * time.Second}},
+		{"offline then success", []error{offline, nil}, []time.Duration{2 * time.Second}},
 		{"five network failures", []error{network, network, network, network, last}, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second}},
 		{"network then ticket failure", []error{network, ticket}, []time.Duration{2 * time.Second}},
 		{"ticket failure", []error{ticket}, nil},
@@ -26,16 +36,19 @@ func TestStapleRetrying(t *testing.T) {
 		"exit status 68",
 		"CloudKit's response is inconsistent with expections: (null)",
 		"Error Domain=NSURLErrorDomain Code=-10050",
+		"Error Domain=NSURLErrorDomain Code=-10030",
 		"Error Domain=NSURLErrorDomain Code=-1005.0",
 		"Error Domain=NSURLErrorDomain Code=-1005e1",
 		"Error Domain=NSURLErrorDomain Code=-1005_0",
 		"Error Domain=NSURLErrorDomain Code=-1005+0",
 		"Error Domain=NSURLErrorDomain Code=-1005-0",
 		"Error Domain=OtherDomain Code=-1005",
-		"Error Domain=NSURLErrorDomain Code=-1001",
-		"Error Domain=NSURLErrorDomain Code=-1001\nError Domain=OtherDomain Code=-1005",
+		"Error Domain=OtherDomain Code=-1003",
+		"Error Domain=NSURLErrorDomain Code=-1000",
+		"Error Domain=NSURLErrorDomain Code=-1002",
+		"Error Domain=NSURLErrorDomain Code=-1000\nError Domain=OtherDomain Code=-1005",
 		"Error Domain=NSURLErrorDomain\nCode=-1005",
-		"Error Domain=NSURLErrorDomain Code=-1001; Code=-1005",
+		"Error Domain=NSURLErrorDomain Code=-1000; Code=-1005",
 		"signature validation failed",
 		"exec: xcrun: executable file not found in $PATH",
 	} {
@@ -75,10 +88,12 @@ func TestStapleRetrying(t *testing.T) {
 	}
 }
 
-func TestStapleNetworkLostRecord(t *testing.T) {
-	for _, suffix := range []string{"", " \"The network connection was lost.\"", "\r\n", ",", "}"} {
-		if !stapleNetworkLost.MatchString("Error Domain=NSURLErrorDomain Code=-1005" + suffix) {
-			t.Errorf("valid code boundary rejected: %q", suffix)
+func TestStapleTransientErrorRecord(t *testing.T) {
+	for _, code := range []string{"-1001", "-1003", "-1004", "-1005", "-1006", "-1009"} {
+		for _, suffix := range []string{"", " \"The network connection was lost.\"", "\r\n", ",", "}"} {
+			if !stapleTransientError.MatchString("Error Domain=NSURLErrorDomain Code=" + code + suffix) {
+				t.Errorf("valid code boundary rejected: %s%q", code, suffix)
+			}
 		}
 	}
 }
