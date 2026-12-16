@@ -837,7 +837,7 @@ func (p *Painter) paintSelf(id nodeID, x, y float32, childPrev, start [3]int32, 
 		p.clip = p.clip.Intersect(st.clipTo(box))
 		if xe := e.ext[id]; xe != nil {
 			sx, sy := xe.scrollX+xe.overX, xe.scrollY+xe.overY
-			if !p.xf.Set && p.scale > 0 {
+			if !xe.fractionalScroll && !p.xf.Set && p.scale > 0 {
 				sx = round(sx*p.scale) / p.scale
 				sy = round(sy*p.scale) / p.scale
 			}

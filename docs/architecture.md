@@ -4128,6 +4128,11 @@ closed window is retained.
   gradients, effects, or holes (such as scrolling rows in a `List` or
   `ui/editor`), `Painter.copyMoved` copies its ops and shifts their
   rectangles, shadow casts, and glyph coordinates in place (`Stats.Moved`).
+  A scroll view normally rounds the offset to whole device pixels before
+  painting to allow that reuse. `Element.FractionalScroll` preserves the
+  offset when an app counteracts a layout change with a matching scroll.
+  In that case only the final positions snap to pixels. Layer invalidation
+  survives hidden or transparent frames until the next paint of that layer.
   Overlays (`ui/layer.go`: popovers, dialogs, drawn menus, tooltips, toasts,
   and the inspector) are separate root trees in `engine.layers`, laid out and
   painted after the view so opening or updating an overlay reuses the view's

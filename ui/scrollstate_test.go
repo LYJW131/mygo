@@ -292,3 +292,33 @@ func TestListInstantScrollStopsAGlide(t *testing.T) {
 		}
 	}
 }
+
+// Scroll by exactly the growth of the first child. The second child
+// should stay on the same scanline, including at fractional offsets.
+func TestScrollAnchoredDuringReflow(t *testing.T) {
+	scroll := NewScrollState()
+	height := NewSignal[float32](80)
+	tt := NewTester(func() {
+		ScrollView().FractionalScroll().TrackScroll(scroll).Style(style.Height(48), style.Background(style.RGB(0, 0, 0))).Children(func() {
+			Box().Style(style.Height(12.35))
+			Box().Style(style.Height(height.Get))
+			Box().Style(style.Height(4), style.Width(20), style.Background(style.RGB(255, 255, 255)))
+			Box().Style(style.Height(80))
+		})
+	}, 32, 48)
+	defer tt.Close()
+	for _, scale := range []float32{1, 1.5, 2} {
+		tt.SetScale(scale)
+		want := int(math.Round(12.35 * float64(scale)))
+		for i := range 20 {
+			h := 80 + float32(i)*.1
+			height.Set(h)
+			scroll.ScrollTo(0, h)
+			tt.Frame()
+			im := tt.Image()
+			if im.RGBAAt(8, want-1).R != 0 || im.RGBAAt(8, want).R != 255 {
+				t.Fatalf("scale %v, scroll %v: stationary edge moved from pixel %d", scale, scroll.Y(), want)
+			}
+		}
+	}
+}

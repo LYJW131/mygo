@@ -206,6 +206,8 @@ type nodeExt struct {
 	// scrollRTL says it scrolls sideways from the right, as laid out
 	// right to left last.
 	scrollRTL bool
+	// fractionalScroll keeps the offset unrounded until content is painted.
+	fractionalScroll bool
 	// followEnd says it keeps its end in view as what it holds grows or
 	// it shrinks, while it shows its end (Element.FollowEnd); endY is as
 	// far as it scrolled down as last laid out, its end then.

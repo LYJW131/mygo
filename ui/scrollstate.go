@@ -90,6 +90,24 @@ func (s *ScrollState) ScrollTo(x, y float32, a ...Animation) {
 	}
 }
 
+// FractionalScroll keeps a scroll view's fractional offset when painting.
+// Use it when scrolling to compensate for content changing height: the
+// two distances then cancel before text and shapes snap to pixels. By
+// default the offset itself snaps to help reuse rows during scrolling.
+//
+//	ui.ScrollView().FractionalScroll().TrackScroll(scroll).Children(rows)
+func (el Element) FractionalScroll() Element {
+	if id := el.node(); id != 0 {
+		e := el.c.e
+		x := e.x(id)
+		if !x.fractionalScroll {
+			x.fractionalScroll = true
+			e.mark(id, dirtyPaint)
+		}
+	}
+	return el
+}
+
 // TrackScroll keeps where the element, a scroll container (ScrollView, a
 // List, a GridView), shows its content in s: s reads where the user
 // scrolled it, and its ScrollTo scrolls it. Bound to a state already
