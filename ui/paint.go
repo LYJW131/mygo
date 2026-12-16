@@ -364,6 +364,23 @@ func (e *engine) markPainted() {
 func (p *Painter) node(id nodeID, ox, oy float32, prevBase, curBase [3]int32, prevOK bool) {
 	e := p.e
 	n := e.n(id)
+	// A frame that skips a transparent, hidden or culled subtree clears
+	// its paint marks too. Remember changes until its layer paints again.
+	if n.dirty&(dirtyPaint|dirtyPaint<<16) != 0 {
+		if x := e.ext[id]; x != nil {
+			if x.fading != nil {
+				x.fading.stale = true
+			}
+			if st, ok := x.fx.(*effectState); ok {
+				st.stale = true
+			}
+			if x.motion != nil {
+				if st, ok := x.motion.blur.(*effectState); ok {
+					st.stale = true
+				}
+			}
+		}
+	}
 	if n.flags&flagHidden != 0 {
 		n.painted = false
 		n.dirty &^= dirtyPaint | dirtyRedraw | dirtyPaint<<16
