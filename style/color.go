@@ -12,9 +12,10 @@ import (
 // appearance. The zero Color is "not set": Transparent is set.
 type Color struct {
 	R, G, B, A uint8
-	// token is the index of a color of Palette plus one, or a pair of
-	// LightDark from adaptiveBase, 0 for none. Its A is a factor applied
-	// to the theme's color.
+	// token is the index of a color of Palette plus one (1..20), a Custom
+	// theme slot from customBase (32..79), or a pair of LightDark from
+	// adaptiveBase (80..255), 0 for none. Its A is a factor applied to the
+	// theme's color.
 	token uint8
 	set   bool
 	// wide is the color outside the sRGB gamut that R, G and B are the
@@ -159,10 +160,30 @@ func (c Color) Themed() bool { return c.token != 0 }
 // Colors plus one, 0 when c is not one. The theme shows that field's
 // color, its alpha multiplied by c.A/255.
 func (c Color) Token() int {
-	if c.token >= adaptiveBase {
+	if c.token >= customBase {
 		return 0
 	}
 	return int(c.token)
+}
+
+// Custom returns a themed color token (index 0..CustomSlots-1) that resolves
+// against ui.Theme.Custom[index] at paint time, following the window's or
+// ui.Themed's active theme just like Palette does. Indices outside the valid
+// range panic, as Hex does on invalid input.
+func Custom(index int) Color {
+	if index < 0 || index >= CustomSlots {
+		panic(fmt.Sprintf("style: custom theme color slot %d out of range [0,%d)", index, CustomSlots))
+	}
+	return Color{token: uint8(customBase + index), A: 255, set: true}
+}
+
+// CustomIndex reports whether c is a Custom theme color token and returns its
+// slot index (0..CustomSlots-1).
+func (c Color) CustomIndex() (int, bool) {
+	if c.token < customBase || c.token >= adaptiveBase {
+		return 0, false
+	}
+	return int(c.token - customBase), true
 }
 
 // sides returns the light and dark colors c shows as, its alpha
@@ -285,9 +306,14 @@ func LightDark(light, dark Color) Color {
 	return Color{token: i, A: 255, set: true}
 }
 
-// The tokens of colors LightDark made start after Palette's.
+// CustomSlots is the number of app-defined theme color slots addressable via
+// Custom(index) and resolved from ui.Theme.Custom[index].
+const CustomSlots = 48
+
+// The tokens of Custom start after Palette's, and LightDark's start after Custom's.
 const (
-	adaptiveBase = 32
+	customBase   = 32
+	adaptiveBase = customBase + CustomSlots
 	adaptiveMax  = 256 - adaptiveBase
 )
 

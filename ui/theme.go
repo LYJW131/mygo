@@ -75,6 +75,10 @@ type Theme struct {
 	// Text and Background.
 	Inverse     style.Color
 	InverseText style.Color
+	// Custom holds app-defined theme color slots resolved at paint time by
+	// style.Custom(i) (0..style.CustomSlots-1). Like Palette fields, each slot
+	// follows the window's or ui.Themed's active Theme without bindings.
+	Custom [style.CustomSlots]style.Color
 	// Radius rounds the corners of the built-in controls in the theme: 6
 	// in LightTheme and DarkTheme, which their corners are made for, so
 	// that those rounder or squarer than a button's (a menu's 8, a

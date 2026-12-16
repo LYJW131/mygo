@@ -26,6 +26,8 @@ func (t *Theme) resolve(c style.Color, depth int) style.Color {
 	var r style.Color
 	if tok := c.Token(); tok != 0 {
 		r = t.token(tok)
+	} else if idx, ok := c.CustomIndex(); ok {
+		r = t.Custom[idx]
 	} else if light, dark, ok := c.Pair(); ok {
 		r = light
 		if t.Dark {
@@ -46,10 +48,13 @@ func (t *Theme) resolve(c style.Color, depth int) style.Color {
 	return r
 }
 
-// themed reports whether c follows the theme: a color of style.Palette or
-// of style.LightDark.
+// themed reports whether c follows the theme: a color of style.Palette,
+// style.Custom, or style.LightDark.
 func themed(c style.Color) bool {
 	if c.Token() != 0 {
+		return true
+	}
+	if _, ok := c.CustomIndex(); ok {
 		return true
 	}
 	_, _, ok := c.Pair()
