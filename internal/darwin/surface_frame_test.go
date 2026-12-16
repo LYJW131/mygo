@@ -14,6 +14,7 @@ type frameHandler struct {
 	platform.WindowHandler
 	wait  bool
 	paced []bool
+	stamp float64
 }
 
 func (h *frameHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
@@ -21,7 +22,23 @@ func (h *frameHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
 		return false
 	}
 	h.paced = append(h.paced, ev.Paced)
+	h.stamp = ev.FrameTime
 	return ev.Paced && h.wait
+}
+
+func TestDisplayLinkFrameTime(t *testing.T) {
+	h := &frameHandler{wait: true}
+	s := &surface{w: &window{h: h}}
+	s.frameAt(true, 125.25)
+	if !s.deferred || h.stamp != 125.25 {
+		t.Fatalf("lost the display time of a deferred frame: %v", h.stamp)
+	}
+	// FrameNow asks for the held frame. The UI already saved its time,
+	// and an immediate request must not supply another one.
+	s.FrameNow()
+	if h.stamp != 0 || s.deferred {
+		t.Fatalf("immediate frame reused a display time: %v", h.stamp)
+	}
 }
 
 // TestDeferredFrames checks that the display link keeps running while the

@@ -817,8 +817,8 @@ type SurfaceEvent struct {
 	TouchTime float64
 	// FrameTime is the target presentation timestamp of a SurfaceFrame in
 	// seconds of the host's monotonic clock (CADisplayLink.targetTimestamp
-	// on iOS, Choreographer frameTimeNanos on Android), or 0 where the host
-	// gives none.
+	// on macOS and iOS, Choreographer frameTimeNanos on Android), or 0 where
+	// the host gives none.
 	FrameTime float64
 	// Paced marks a SurfaceFrame of frames following each other at the
 	// display's refreshes (PacedSurface): the content may draw it later,

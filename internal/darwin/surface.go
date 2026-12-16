@@ -649,11 +649,18 @@ func (s *surface) FrameNow() {
 // draws what the one left would have, and the content draws that one no
 // more: deferred holds only while the last frame sent was left.
 func (s *surface) frameNow(paced bool) {
+	s.frameAt(paced, 0)
+}
+
+// Only a display link tick knows when the frame should show. Sampling
+// the callback's arrival instead makes a late tick advance an animation
+// too far even when Metal presents the frames a refresh apart.
+func (s *surface) frameAt(paced bool, target float64) {
 	s.resized = false
 	s.framePass = caPass
 	armPass()
 	s.lastFrame = time.Now()
-	s.deferred = s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: paced}) && paced
+	s.deferred = s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame, Paced: paced, FrameTime: target}) && paced
 }
 
 // presentsWithTransaction reports whether the GPU renderer's CAMetalLayer
@@ -1479,7 +1486,7 @@ func registerSurfaceClass() {
 				// frame shows with the window's changes then.
 				return
 			}
-			s.frameNow(true)
+			s.frameAt(true, msgFloat(link, sel("targetTimestamp")))
 		}),
 		method("mygoTimer:", func(self id, _ objc.SEL, timer id) {
 			// A closed window's view lives until its timer fires.

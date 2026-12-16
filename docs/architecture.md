@@ -3382,7 +3382,9 @@ closed window is retained.
   `gdk_monitor_get_refresh_rate`, the display mode's frequency from
   `EnumDisplaySettingsW`); asks for a frame (`RequestFrame`: a
   paused `CADisplayLink`, whose ticks draw frames that follow each other
-  themselves while a frame after a pause draws at once, in the same pass
+  at the link's `targetTimestamp` (`SurfaceEvent.FrameTime`), so animations
+  step by display time even when a callback runs late. A frame after a
+  pause draws at once, in the same pass
   of the run loop, from the backend's queue (`drawSoon`), as does the
   first frame of a window out of sight, which the link does not tick
   for (`platform.FirstFrameSurface`): a window made hidden draws it
