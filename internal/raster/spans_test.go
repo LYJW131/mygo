@@ -165,3 +165,37 @@ func BenchmarkClippedFills(b *testing.B) {
 		}
 	}
 }
+
+// A vertical fade only needs per-pixel coverage at the edges. Keep the
+// rectangular fast path in between, but not across a horizontal fade.
+func TestMaskedSolidRows(t *testing.T) {
+	t.Parallel()
+	box := scene.Rect{X: 1.5, Y: .5, W: 36, H: 23}
+	s := &scene.Scene{Width: 40, Height: 24, Stops: []scene.Stop{
+		{At: 0}, {At: .25, Color: scene.Color{A: 255}}, {At: .75, Color: scene.Color{A: 255}}, {At: 1},
+	}, Ops: []scene.Op{
+		{Kind: scene.OpPushClip, Rect: box, Paint: scene.PaintLinearStops, Gradient: [4]float32{20, 0, 20, 24}, Stops: [2]int32{0, 4}},
+		{Kind: scene.OpFill, Rect: scene.Rect{W: 40, H: 24}, Color: scene.Color{R: 182, A: 231}},
+	}}
+	for _, horizontal := range []bool{false, true} {
+		if horizontal {
+			s.Ops[0].Gradient = [4]float32{0, 0, 40, 0}
+		}
+		dst := NewImage(s.Width, s.Height)
+		var r renderer
+		r.render(dst, s, image.Rect(0, 0, s.Width, s.Height), []image.Rectangle{{}}, 0, 1, nil, nil)
+		lo, hi := r.clipSolid(11)
+		if horizontal && hi > lo || !horizontal && (lo != 2 || hi != 37) {
+			t.Errorf("horizontal %v: solid span of middle row = [%d, %d)", horizontal, lo, hi)
+		}
+		if lo, hi := r.clipSolid(2); hi > lo {
+			t.Error("a fading row is solid")
+		}
+		s.Ops = append(s.Ops, scene.Op{Kind: scene.OpPopClip})
+		Render(dst, s)
+		if !bytes.Equal(dst.Pix, referenceFills(s).Pix) {
+			t.Fatalf("horizontal %v: fade differs from per-pixel coverage", horizontal)
+		}
+		s.Ops = s.Ops[:2]
+	}
+}

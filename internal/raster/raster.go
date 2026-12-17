@@ -395,7 +395,7 @@ func (r *renderer) render(dst *Image, s *scene.Scene, area image.Rectangle, boun
 			if c.masked = cs.Masks(); c.masked {
 				c.mask = newClipMasking(&cs)
 			}
-			if !c.round && !c.transform.Set && !c.masked {
+			if !c.round && !c.transform.Set {
 				c.solidX = [2]int{int(math.Ceil(float64(c.r.X))), int(math.Floor(float64(c.r.X + c.r.W)))}
 			}
 			if c.continuous && !c.transform.Set {
@@ -502,7 +502,7 @@ func (r *renderer) clipSolid(y int) (lo, hi int) {
 	lo, hi = r.x0, r.x1
 	for i := range r.clips {
 		c := &r.clips[i]
-		if c.transform.Set || c.masked {
+		if c.transform.Set || c.masked && !c.mask.opaqueRow(y) {
 			return lo, lo
 		}
 		var l, h int

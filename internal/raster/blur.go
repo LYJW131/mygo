@@ -43,6 +43,14 @@ func (d *drawer) blurImages(s *scene.Scene, area image.Rectangle, bounds []image
 		if s := op.Image.Surface; s != nil && s.Format == scene.SurfaceNV12 {
 			continue // drawn unblurred, as the GPU renderers sample its planes
 		}
+		b := scene.ImageBlur(scene.ImageArea(op.Src, op.Image.W, op.Image.H), op.Blur)
+		// At the ends of an animation the blur can still be positive
+		// with no taps beyond the centre. The normal sampler already
+		// clamps to Src: no need to unpack an entire layer to floats
+		// and pack it back into an identical texture.
+		if b.Down == 1 && b.Radius == 0 && !b.Area.Empty() && op.Image.Surface == nil {
+			continue
+		}
 		key := blurKey{img: op.Image, version: op.Image.Version(), pixVersion: op.Image.PixVersion, src: op.Src, blur: op.Blur}
 		if used == nil {
 			used = map[blurKey]bool{}
@@ -58,7 +66,7 @@ func (d *drawer) blurImages(s *scene.Scene, area image.Rectangle, bounds []image
 			out[i] = bimg
 			continue
 		}
-		bimg := blurImage(op.Image, op.Src, op.Blur)
+		bimg := blurImage(op.Image, op.Src, b)
 		if d.blurCache == nil {
 			d.blurCache = map[blurKey]*blurredImage{}
 		}
@@ -75,13 +83,12 @@ func (d *drawer) blurImages(s *scene.Scene, area image.Rectangle, bounds []image
 	return out
 }
 
-// blurImage returns the pixels of img within src blurred by blur, the
-// standard deviation of a Gaussian in its pixels, transparent beyond src:
+// blurImage returns the pixels of img within src blurred as b says,
+// transparent beyond src:
 // averaged over squares, then blurred along rows and along columns, each
 // step kept in 8 bits a channel, as a texture holds it, and as the GPU
 // renderers' passes "down" and "blur" compute it.
-func blurImage(img *scene.Image, src scene.Rect, blur float32) *blurredImage {
-	b := scene.ImageBlur(scene.ImageArea(src, img.W, img.H), blur)
+func blurImage(img *scene.Image, src scene.Rect, b scene.Backdrop) *blurredImage {
 	w, h := b.Size()
 	out := &blurredImage{img: &scene.Image{W: w, H: h}, src: b.ImageSrc(src)}
 	pix := img.Pixels()

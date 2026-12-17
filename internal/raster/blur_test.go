@@ -1,6 +1,7 @@
 package raster
 
 import (
+	"bytes"
 	"image"
 	"math"
 	"testing"
@@ -80,5 +81,34 @@ func TestBlurImagesCaches(t *testing.T) {
 	}
 	if b[0] == a[0] {
 		t.Error("an empty blur was kept")
+	}
+}
+
+// An entering layer can cover the window even when its animated blur has
+// not grown to a single tap yet. It samples the original crop directly.
+func TestSubpixelImageBlur(t *testing.T) {
+	t.Parallel()
+	pix := make([]byte, 16*8*4)
+	for i := range pix {
+		pix[i] = byte(i)
+	}
+	img := scene.NewImageRGBA(16, 8, pix)
+	op := scene.Op{Kind: scene.OpImage, Rect: scene.Rect{W: 29, H: 19}, Src: scene.Rect{X: 2, Y: 1, W: 9, H: 6}, Image: img, Blur: .1}
+	s := &scene.Scene{Width: 29, Height: 19, Ops: []scene.Op{op}}
+	a := image.Rect(0, 0, s.Width, s.Height)
+	var d drawer
+	if got := d.blurImages(s, a, []image.Rectangle{a}); got != nil || len(d.blurCache) > 0 {
+		t.Fatal("made an intermediate texture for a zero-radius kernel")
+	}
+	got, want := NewImage(s.Width, s.Height), NewImage(s.Width, s.Height)
+	Render(got, s)
+	s.Ops[0].Blur = 0
+	Render(want, s)
+	if !bytes.Equal(got.Pix, want.Pix) {
+		t.Error("zero-radius blur changed a scaled crop")
+	}
+	s.Ops[0].Blur = 1
+	if b := d.blurImages(s, a, []image.Rectangle{a}); len(b) != 1 || b[0] == nil {
+		t.Error("skipped a nonzero kernel")
 	}
 }

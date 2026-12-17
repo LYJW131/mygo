@@ -8,6 +8,7 @@ import (
 	"image"
 	"maps"
 	"os"
+	"runtime"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -673,12 +674,14 @@ func Prepare(p platform.DMABUFPresenter, ready func()) bool {
 // prepareEffects makes the usual window variants, including the one for
 // transformed layers during transitions. All other variants remain lazy.
 func (d *device) prepareEffects(effects []*scene.Effect) {
-	// Drivers can build independent pipelines concurrently. Use at
-	// most two workers alongside the general pipeline, each owning
-	// the modules it creates until all the workers have finished.
+	// Keep the main thread and the general pipeline running alongside
+	// the independent builds. Even a dozen hints can otherwise leave a
+	// fast machine drawing in memory for hundreds of milliseconds. Bound
+	// the number of driver calls and merge only after all workers finish.
+	lanes := min(len(effects), 6, max(1, runtime.GOMAXPROCS(0)-2))
+	parts := make([]formatState, lanes)
 	var group sync.WaitGroup
-	var parts [2]formatState
-	for i := range min(len(parts), len(effects)) {
+	for i := range parts {
 		group.Go(func() {
 			f := &parts[i]
 			f.format = formatB8G8R8A8Unorm

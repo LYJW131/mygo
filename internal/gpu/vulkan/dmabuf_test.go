@@ -459,16 +459,28 @@ func TestPreparedEffectsChangeOwnersOnce(t *testing.T) {
 	}
 	defer d.release()
 	e := gputest.TintEffect
-	d.prepareEffects([]*scene.Effect{e, gputest.LensEffect})
+	effects := []*scene.Effect{e, gputest.LensEffect, {}}
+	for range 6 {
+		extra := *e
+		effects = append(effects, &extra)
+	}
+	d.prepareEffects(effects)
+	for _, fx := range effects {
+		p := d.firstWindow.effects[fx]
+		if len(fx.SPIRV.Compiled) == 0 {
+			if p != nil {
+				t.Fatal("made a pipeline for an effect without a module")
+			}
+		} else if p == nil || p.pipes[0] == 0 || p.pipes[effectTransformed] == 0 {
+			t.Fatalf("missing prepared variant of %s: %+v", fx.Name, p)
+		}
+	}
 	for _, blur := range []bool{false, true} {
 		if d.passPipes[passKey{formatB8G8R8A8Unorm, blur}] == 0 {
 			t.Errorf("missing prepared backdrop pass (blur %v)", blur)
 		}
 	}
 	prepared := d.firstWindow.effects[e]
-	if prepared == nil || prepared.pipes[0] == 0 || prepared.pipes[effectTransformed] == 0 {
-		t.Fatalf("missing prepared effect: %+v", prepared)
-	}
 	for i := 0; i < 2; i++ {
 		r, err := New(&damageSurface{t: t})
 		if err != nil {
