@@ -21,9 +21,9 @@ type Context struct {
 	// dual enables WEBGL_blend_func_extended, parallel enables
 	// KHR_parallel_shader_compile. Prepared programs belong to this
 	// context until a renderer claims them, or the surface closes.
-	dual, parallel bool
-	prepared       map[string]uint32
-	waiting        []uint32
+	subpixel, dual, parallel bool
+	prepared                 map[string]uint32
+	waiting                  []uint32
 	// The pixel store's unpacking, which uploads read Go's pixels by.
 	unpackAlign, unpackRow int32
 	// scratch is a Uint8Array that Go's bytes are copied into for WebGL
@@ -53,8 +53,10 @@ const objectKey = "__mygo"
 // renderer cuts shapes' edges itself. Its drawing buffer keeps what was
 // drawn, so that frames draw only what changed (Renderer.Partial). It
 // fails where the browser has no WebGL 2, or will not make a context for
-// the canvas.
-func NewContext(canvas js.Value) (*Context, error) {
+// the canvas. Set subpixel only for scenes with separate red, green and
+// blue glyph coverage: enabling dual-source blending may synchronize
+// with the driver even before the first program is linked.
+func NewContext(canvas js.Value, subpixel bool) (*Context, error) {
 	attrs := map[string]any{
 		"alpha": true, "premultipliedAlpha": true, "antialias": false, "depth": false, "stencil": false,
 		"preserveDrawingBuffer": true, "powerPreference": "default",
@@ -63,7 +65,7 @@ func NewContext(canvas js.Value) (*Context, error) {
 	if v.IsNull() || v.IsUndefined() {
 		return nil, errors.New("gl: the browser has no WebGL 2")
 	}
-	c := &Context{v: v, unpackAlign: 4}
+	c := &Context{v: v, unpackAlign: 4, subpixel: subpixel}
 	c.Renew()
 	return c, nil
 }
@@ -80,7 +82,7 @@ func (c *Context) Renew() {
 	lastID++
 	c.id = lastID
 	c.parallel = !c.v.Call("getExtension", "KHR_parallel_shader_compile").IsNull()
-	c.dual = !c.v.Call("getExtension", "WEBGL_blend_func_extended").IsNull()
+	c.dual = c.subpixel && !c.v.Call("getExtension", "WEBGL_blend_func_extended").IsNull()
 	c.unpackAlign, c.unpackRow = 4, 0
 }
 

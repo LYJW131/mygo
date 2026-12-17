@@ -18,6 +18,10 @@ import (
 // where there is no page (Node) or no WebGL 2. read returns its pixels as
 // the CPU renderer draws them.
 func canvas(t *testing.T, w, h int) (c *Context, read func() []byte) {
+	return canvasWithText(t, w, h, true)
+}
+
+func canvasWithText(t *testing.T, w, h int, subpixel bool) (c *Context, read func() []byte) {
 	doc := js.Global().Get("document")
 	if doc.IsUndefined() {
 		t.Skip("no page to draw in")
@@ -25,7 +29,7 @@ func canvas(t *testing.T, w, h int) (c *Context, read func() []byte) {
 	el := doc.Call("createElement", "canvas")
 	el.Set("width", w)
 	el.Set("height", h)
-	c, err := NewContext(el)
+	c, err := NewContext(el, subpixel)
 	if err != nil {
 		t.Skip(err)
 	}
@@ -54,11 +58,10 @@ func TestWebGLDrawsAsTheCPURenderer(t *testing.T) {
 			if !dual {
 				withoutSubpixelGlyphs(s)
 			}
-			c, read := canvas(t, s.Width, s.Height)
+			c, read := canvasWithText(t, s.Width, s.Height, dual)
 			if dual && !c.dual {
 				t.Skip("no WEBGL_blend_func_extended")
 			}
-			c.dual = dual
 			r, err := New()
 			if err != nil {
 				t.Fatal(err)

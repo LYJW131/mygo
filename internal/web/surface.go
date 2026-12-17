@@ -85,7 +85,9 @@ func newSurface(w *window) (*surface, error) {
 	}
 	w.el.Call("appendChild", s.canvas)
 	w.el.Call("appendChild", s.input)
-	ctx, err := gl.NewContext(s.canvas)
+	// Reading glyphs from a 2D canvas gives a single coverage channel
+	// (text.canvasEngine), so none needs dual-source blending.
+	ctx, err := gl.NewContext(s.canvas, false)
 	if err != nil {
 		log.Printf("mygo: drawing in memory: %v", err)
 		s.ctx2d = s.canvas.Call("getContext", "2d")
