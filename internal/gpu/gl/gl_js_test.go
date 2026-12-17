@@ -247,3 +247,32 @@ func TestWebGLPreparedPrograms(t *testing.T) {
 		t.Error("discarding unused programs did not respect renderer ownership")
 	}
 }
+
+// Without the completion query, issue the link commands together anyway.
+// Otherwise the first use of each effect stalls the event loop in turn.
+func TestWebGLPreparesWithoutCompletionQueries(t *testing.T) {
+	c, _ := canvas(t, 32, 32)
+	c.parallel = false
+	e := &scene.Effect{Name: "pass", GLSL: "vec4 effect(vec2 p, Effect e) { return e.p1; }"}
+	scene.PrecompileEffect(e)
+	c.Prepare()
+	defer c.DiscardPrepared()
+	header, _ := headers(true, c.dual)
+	id := c.prepared[header+EffectSource(e.GLSL)]
+	if id == 0 || len(c.waiting) == 0 {
+		t.Fatal("did not prepare effects without the extension")
+	}
+	for remaining := len(c.waiting); !c.Ready(); remaining = len(c.waiting) {
+		if len(c.waiting) >= remaining {
+			t.Fatal("waiting on an unavailable completion query")
+		}
+	}
+	r, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Release()
+	if p := r.effectProgram(e); p.err != nil || p.program != id {
+		t.Fatalf("prepared effect: %v, %v", p.program, p.err)
+	}
+}

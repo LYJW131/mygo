@@ -4,6 +4,7 @@ package gl
 
 import (
 	"os"
+	"time"
 
 	"github.com/egoist/mygo/internal/scene"
 )
@@ -20,7 +21,7 @@ func init() {
 // available. Polling at frame boundaries leaves the event loop free to
 // service input and the rest of the page while the driver works.
 func (c *Context) Prepare() {
-	if !c.parallel || c.prepared != nil || os.Getenv("MYGO_GPU") == "0" {
+	if c.prepared != nil || os.Getenv("MYGO_GPU") == "0" {
 		return
 	}
 	saved := cur
@@ -50,14 +51,27 @@ func (c *Context) Prepare() {
 }
 
 // Ready reports whether the context's first frame can draw without
-// synchronizing with the shader compiler. An unavailable extension uses
-// the usual synchronous link and error handling.
+// synchronizing with the shader compiler. Without the completion query,
+// LINK_STATUS may block. Check it during startup, yielding between slow
+// links. linked still reports any errors when the renderer takes a program.
 func (c *Context) Ready() bool {
+	var start time.Time
+	if !c.parallel && len(c.waiting) > 0 {
+		start = time.Now()
+	}
 	for len(c.waiting) > 0 {
-		if !c.v.Call("getProgramParameter", object(c.waiting[0]), glCompletionStatusKHR).Truthy() {
-			return false
+		p := object(c.waiting[0])
+		if c.parallel {
+			if !c.v.Call("getProgramParameter", p, glCompletionStatusKHR).Truthy() {
+				return false
+			}
+		} else {
+			c.v.Call("getProgramParameter", p, glLinkStatus)
 		}
 		c.waiting = c.waiting[1:]
+		if !c.parallel && time.Since(start) >= 4*time.Millisecond {
+			return false
+		}
 	}
 	return true
 }
