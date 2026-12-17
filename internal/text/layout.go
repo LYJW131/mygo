@@ -588,7 +588,11 @@ type System struct {
 	made, gen uint64
 
 	glyphs map[glyphKey]*atlasEntry
-	places map[placeKey]placement
+	// Glyphs that missed a full atlas in this paint. Keep their pixels
+	// only through the retries of the same frame (MakeRoom).
+	retryGlyphs map[glyphKey]bitmap
+	retryBytes  int
+	places      map[placeKey]placement
 	// glyphFast is a lazily allocated direct-mapped L1 cache in front of
 	// glyphs, and lastPlace caches the most recent placement lookup.
 	glyphFast    *[256]glyphFastEntry
@@ -805,6 +809,7 @@ func (s *System) Reuse() {
 	s.frame += liveLayoutFrames
 	s.MaskAtlas, s.ColorAtlas = newAtlases()
 	clear(s.glyphs)
+	s.clearRetryGlyphs()
 	s.clearFastGlyphs()
 	clear(s.runs)
 	clear(s.masks)
@@ -1019,6 +1024,7 @@ func (s *System) SetFontRendering(antialias, hinting, subpixels string) {
 		s.clearLayouts()
 		clear(s.marks)
 		clear(s.glyphs)
+		s.clearRetryGlyphs()
 		clear(s.places)
 		s.clearFastGlyphs()
 		clear(s.runs)
@@ -1224,6 +1230,7 @@ func (s *System) forgetAll(f fontForgetter) {
 	clear(s.marks)
 	clear(s.fonts)
 	clear(s.glyphs)
+	s.clearRetryGlyphs()
 	clear(s.places)
 	s.clearFastGlyphs()
 	clear(s.runs)
@@ -1245,6 +1252,7 @@ func (s *System) Forget() {
 func (s *System) EndFrame() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.clearRetryGlyphs()
 	for k, f := range s.recent {
 		// Windows take turns: a mask drawn again within a few frames is
 		// probably drawn by every frame of its window.
