@@ -220,31 +220,17 @@ uniform int uSampleSide;
 const int uSampleSide = 4;
 #endif
 
-// perspectiveCoverage is localCoverage in perspective: each sample where
-// the CPU renderer takes it.
-float perspectiveCoverage(vec4 rect, vec4 radii, Frame fr) {
-	vec2 p = localOf(fr, fr.s);
-	vec2 a = localOf(fr, fr.s + vec2(0.5, 0.5)) - p, b = localOf(fr, fr.s + vec2(0.5, -0.5)) - p;
-	float reach = max(abs(a.x) + abs(a.y), abs(b.x) + abs(b.y)) * 2.0;
-	float d = sdRoundRect(p, rect, radii);
-	if (d < -reach)
-		return 1.0;
-	if (d > reach)
-		return 0.0;
-	float n = 0.0;
-	for (int y = 0; y < uSampleSide; y++)
-		for (int x = 0; x < uSampleSide; x++) {
-			vec2 q = localOf(fr, fr.s + vec2((float(x) + 0.5) / 4.0 - 0.5, (float(y) + 0.5) / 4.0 - 0.5));
-			n += sdRoundRect(q, rect, radii) <= 0.0 ? 1.0 : 0.0;
-		}
-	return n / 16.0;
-}
+// Affine and projective transforms sample the same device-space grid.
+// Projective samples each map back through the inverse transform.
 float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
 	if (affine < 0.5)
 		return rectCoverage(p, rect, radii);
 	vec2 dx = dFdx(p), dy = dFdy(p), a = (dx + dy) * 0.5, b = (dx - dy) * 0.5;
-	if (fr.persp)
-		return perspectiveCoverage(rect, radii, fr);
+	if (fr.persp) {
+		p = localOf(fr, fr.s);
+		a = localOf(fr, fr.s + vec2(0.5, 0.5)) - p;
+		b = localOf(fr, fr.s + vec2(0.5, -0.5)) - p;
+	}
 	float reach = max(abs(a.x) + abs(a.y), abs(b.x) + abs(b.y)) * 2.0;
 	float d = sdRoundRect(p, rect, radii);
 	if (d < -reach)
@@ -254,7 +240,8 @@ float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
 	float n = 0.0;
 	for (int y = 0; y < uSampleSide; y++)
 		for (int x = 0; x < uSampleSide; x++) {
-			vec2 q = p + dx * ((float(x) + 0.5) / 4.0 - 0.5) + dy * ((float(y) + 0.5) / 4.0 - 0.5);
+			vec2 offset = vec2((float(x) + 0.5) / 4.0 - 0.5, (float(y) + 0.5) / 4.0 - 0.5);
+			vec2 q = fr.persp ? localOf(fr, fr.s + offset) : p + dx * offset.x + dy * offset.y;
 			n += sdRoundRect(q, rect, radii) <= 0.0 ? 1.0 : 0.0;
 		}
 	return n / 16.0;
@@ -608,25 +595,35 @@ void main() {
 	vec2 dtex = fwidth(tex);
 	float kind = kindOf();
 	vec4 res;
-	float glyphCov = transformedAA() > 0.5 ? localCoverage(p, vRect, vec4(0.0), 1.0, fr) : 1.0;
+	// Inlined copies of paint and the 16-sample coverage grid are
+	// expensive to compile. Share each edge across the dispatch arms.
 	float clip = clipCoverage();
+	bool glyph = (kind >= 1.5 && kind < 3.5) || kind >= 4.5;
+	float outer = 1.0;
+	if (!glyph || transformedAA() > 0.5)
+		outer = localCoverage(p, vRect, glyph ? vec4(0.0) : vRadii, transformedAA(), fr);
+	vec4 pc = vec4(0.0);
+	if (kind < 0.5 || (kind >= 1.5 && kind < 2.5) || kind >= 4.5)
+		pc = paint(p, vParam, vRect, vColor, vColor2, vGrad);
+	bool border = kind < 0.5 && any(greaterThan(vWidths, vec4(0.0)));
+	bool shadow = kind >= 0.5 && kind < 1.5;
+	vec4 ir = border ? vec4(vRect.xy + vWidths.wx, vRect.zw - vWidths.yz - vWidths.wx) : vWidths;
+	float inner = 0.0;
+	if (ir.z > 0.0 && ir.w > 0.0 && (border || (shadow && (modeOf() <= 0.5 || vParam <= 0.0))))
+		inner = localCoverage(p, ir, vInner, transformedAA(), fr);
 	// The dispatch below is a chain of ifs with early returns, not one else-if chain:
 	// an else-if chain here fails to link in ANGLE's D3D11 backend on Windows (an
 	// empty info log, and every WebGL context in the page is lost; Firefox's headless
 	// build exits at the link). See https://issues.chromium.org/issues/573007971 and
 	// https://bugzilla.mozilla.org/show_bug.cgi?id=2081240. The shape is load-bearing.
 	if (kind < 0.5) {
-		float outer = localCoverage(p, vRect, vRadii, transformedAA(), fr);
 		// modeOf(): 1 dashes the border, 2 paints it with the gradient (the
 		// inside with plain color), 3 both.
 		bool borderPaint = modeOf() > 1.5;
-		vec4 pc = paint(p, vParam, vRect, vColor, vColor2, vGrad);
 		res = (borderPaint ? premul(vColor) : pc) * outer;
 		vec4 bw = vWidths; // top, right, bottom, left
-		if (any(greaterThan(bw, vec4(0.0)))) {
-			vec4 ir = vec4(vRect.xy + bw.wx, vRect.zw - bw.yz - bw.wx);
-			float innerCov = (ir.z > 0.0 && ir.w > 0.0) ? localCoverage(p, ir, vInner, transformedAA(), fr) : 0.0;
-			float bc = clamp(outer - innerCov, 0.0, 1.0);
+		if (border) {
+			float bc = clamp(outer - inner, 0.0, 1.0);
 			float dashed = modeOf() - (borderPaint ? 2.0 : 0.0);
 			if (dashed > 0.5) {
 				bc *= dash(p, vRect, bw);
@@ -646,9 +643,9 @@ void main() {
 		float hole = 0.0;
 		if (vWidths.z > 0.0 && vWidths.w > 0.0) {
 			float corner = max(max(vInner.x, vInner.y), max(vInner.z, vInner.w));
-			hole = sigma > 0.0 ? boxShadow(p, vWidths, sigma, corner) : localCoverage(p, vWidths, vInner, transformedAA(), fr);
+			hole = sigma > 0.0 ? boxShadow(p, vWidths, sigma, corner) : inner;
 		}
-		res = premul(vColor) * (localCoverage(p, vRect, vRadii, transformedAA(), fr) * (1.0 - hole));
+		res = premul(vColor) * (outer * (1.0 - hole));
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
 		fragAlpha = fragColor.aaaa;
@@ -659,9 +656,9 @@ void main() {
 		float sigma = vParam;
 		float corner = max(max(vRadii.x, vRadii.y), max(vRadii.z, vRadii.w));
 		float s =
-			sigma > 0.0 ? boxShadow(p, vRect, sigma, corner) : localCoverage(p, vRect, vRadii, transformedAA(), fr);
+			sigma > 0.0 ? boxShadow(p, vRect, sigma, corner) : outer;
 		if (vWidths.z > 0.0 && vWidths.w > 0.0) {
-			s *= 1.0 - localCoverage(p, vWidths, vInner, transformedAA(), fr); // outside the box casting it
+			s *= 1.0 - inner; // outside the box casting it
 		}
 		res = premul(vColor) * s;
 		fragColor = res * clip * vOpacity;
@@ -671,11 +668,11 @@ void main() {
 		return;
 	}
 	if (kind < 2.5) {
-		vec4 c = paint(p, vParam, vRect, vColor, vColor2, vGrad);
+		vec4 c = pc;
 		res = c *
 			  textCoverage(sampleLocal(uMask, tex, vWidths, transformedAA()).r, unpremul(c), vInner.x, vInner.y,
 						   vRadii) *
-			  glyphCov;
+			  outer;
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
 		fragAlpha = fragColor.aaaa;
@@ -683,7 +680,7 @@ void main() {
 		return;
 	}
 	if (kind < 3.5) {
-		res = sampleLocal(uColor, tex, vWidths, transformedAA()) * vColor.a * glyphCov;
+		res = sampleLocal(uColor, tex, vWidths, transformedAA()) * vColor.a * outer;
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
 		fragAlpha = fragColor.aaaa;
@@ -711,7 +708,7 @@ void main() {
 				res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
 			}
 		}
-		res = tint(res, vColor) * localCoverage(p, vRect, vRadii, transformedAA(), fr);
+		res = tint(res, vColor) * outer;
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
 		fragAlpha = fragColor.aaaa;
@@ -719,12 +716,12 @@ void main() {
 		return;
 	}
 	{
-		vec4 c = paint(p, vParam, vRect, vColor, vColor2, vGrad);
+		vec4 c = pc;
 		vec3 straight = unpremul(c);
 		if (transformedAA() > 0.5) {
 			vec3 rgb = sampleLocal(uColor, tex, vWidths, 1.0).rgb;
 			res = c * textCoverage((rgb.r + rgb.g + rgb.b) / 3.0, straight, vInner.x, vInner.y, vRadii) *
-				  glyphCov;
+				  outer;
 			fragColor = res * clip * vOpacity;
 #ifdef DUAL
 			fragAlpha = fragColor.aaaa;
