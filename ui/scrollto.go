@@ -294,8 +294,17 @@ func (e *engine) stopScroll(id nodeID) {
 	if e.n(id).flags&flagMoving == 0 {
 		return
 	}
-	if m := e.ext[id].motion; m != nil {
+	if m := e.ext[id].motion; m != nil && m.tracks[propScroll] != nil {
 		m.tracks[propScroll] = nil
+		// The last layout may have queued a new target for the same
+		// glide. Input between frames takes over from that target too.
+		if t, ok := e.tracks.(*scrollTracks); ok && !e.inFrame {
+			for _, s := range t.states {
+				if s.want && len(s.wantA) != 0 && s.el.node() == id && s.el.c.e == e {
+					s.want, s.wantA = false, nil
+				}
+			}
+		}
 	}
 }
 

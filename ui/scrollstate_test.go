@@ -354,3 +354,28 @@ func TestFractionalScrollMovesBlurredLayerContinuously(t *testing.T) {
 		}
 	}
 }
+
+// A layout that extends an ongoing scroll queues the new target between
+// frames. User input in that gap must also cancel the queued retarget.
+func TestTrackScrollWheelInterruptsRetarget(t *testing.T) {
+	for _, precise := range []bool{true, false} {
+		s := NewScrollState()
+		var view Element
+		tt := trackTester(s, &view)
+		a := Animation{Duration: 160 * time.Millisecond, Ease: Linear}
+		s.ScrollTo(0, 400, a)
+		tt.Frame()
+		tt.Advance(64 * time.Millisecond)
+		before := s.Y()
+		if !s.Scrolling() || before < 40 {
+			t.Fatalf("not scrolling, at %g", before)
+		}
+		s.ScrollTo(0, 600, a)
+		tt.Wheel(Point{50, 50}, 0, -40, precise, 0)
+		tt.Advance(time.Second)
+		if got := s.Y(); got != before-40 || s.Scrolling() {
+			t.Errorf("precise %v: retarget took the scroll back, got %g, want %g", precise, got, before-40)
+		}
+		tt.Close()
+	}
+}
