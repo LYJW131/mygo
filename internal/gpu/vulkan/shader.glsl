@@ -334,27 +334,14 @@ vec2 localOf(Frame f, vec2 s) {
 float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
 	if (!kTransformed || affine < 0.5)
 		return rectCoverage(p, rect, radii);
-	vec2 dx = gDx, dy = gDy;
+	// Both paths measure the same grid in device space. Keep one copy
+	// of the corner solver for it, also for projective transforms.
+	vec2 a = (gDx + gDy) * 0.5, b = (gDx - gDy) * 0.5;
 	if (fr.persp) {
-		// In perspective, each sample where the CPU renderer takes it.
 		p = localOf(fr, fr.s);
-		dx = localOf(fr, fr.s + vec2(0.5, 0.5)) - p;
-		dy = localOf(fr, fr.s + vec2(0.5, -0.5)) - p;
-		float reach = max(abs(dx.x) + abs(dx.y), abs(dy.x) + abs(dy.y)) * 2.0;
-		float d = localValue(p, rect, radii);
-		if (d < -reach)
-			return 1.0;
-		if (d > reach)
-			return 0.0;
-		float n = 0.0;
-		for (int y = 0; y < 4; y++)
-			for (int x = 0; x < 4; x++) {
-				vec2 q = localOf(fr, fr.s + vec2((float(x) + 0.5) / 4.0 - 0.5, (float(y) + 0.5) / 4.0 - 0.5));
-				n += localValue(q, rect, radii) <= 0.0 ? 1.0 : 0.0;
-			}
-		return n / 16.0;
+		a = localOf(fr, fr.s + vec2(0.5, 0.5)) - p;
+		b = localOf(fr, fr.s + vec2(0.5, -0.5)) - p;
 	}
-	vec2 a = (dx + dy) * 0.5, b = (dx - dy) * 0.5;
 	float reach = max(abs(a.x) + abs(a.y), abs(b.x) + abs(b.y)) * 2.0;
 	float d = localValue(p, rect, radii);
 	if (d < -reach)
@@ -364,7 +351,8 @@ float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
 	float n = 0.0;
 	for (int y = 0; y < 4; y++)
 		for (int x = 0; x < 4; x++) {
-			vec2 q = p + dx * ((float(x) + 0.5) / 4.0 - 0.5) + dy * ((float(y) + 0.5) / 4.0 - 0.5);
+			vec2 o = (vec2(x, y) + 0.5) / 4.0 - 0.5;
+			vec2 q = fr.persp ? localOf(fr, fr.s + o) : p + gDx * o.x + gDy * o.y;
 			n += localValue(q, rect, radii) <= 0.0 ? 1.0 : 0.0;
 		}
 	return n / 16.0;
@@ -726,16 +714,22 @@ void main() {
 		vec4 ink = vec4(0.0);
 		if ((kFill && kind < 0.5) || (kGlyph && kind >= 1.5 && kind < 2.5) || (kSubpixel && kind >= 4.5))
 			ink = paint(p, gl_FragCoord.xy, i.params.z, i.rect, i.color, i.color2, i.grad, wide);
+		// A fill's border and a shadow's cutout use the same inner edge.
+		bool border = kFill && kind < 0.5 && any(greaterThan(i.uv, vec4(0.0)));
+		bool shadow = kShadow && kind >= 0.5 && kind < 1.5;
+		vec4 ir = border ? vec4(i.rect.xy + i.uv.wx, i.rect.zw - i.uv.yz - i.uv.wx) : i.uv;
+		bool cutout = ir.z > 0.0 && ir.w > 0.0;
+		float inner = 0.0;
+		if (cutout && (border || (shadow && (i.params.y <= 0.5 || i.params.z <= 0.0))))
+			inner = localCoverage(p, ir, i.inner, i.transform0.w, fr);
 		if (kFill && kind < 0.5) {
 			// params.y: 1 dashes the border, 2 paints it with the gradient
 			// (the inside with plain color), 3 both.
 			bool borderPaint = i.params.y > 1.5;
 			res = (borderPaint ? premul(i.color) : ink) * outer;
 			vec4 bw = i.uv; // top, right, bottom, left
-			if (any(greaterThan(bw, vec4(0.0)))) {
-				vec4 ir = vec4(i.rect.xy + bw.wx, i.rect.zw - bw.yz - bw.wx);
-				float innerCov = (ir.z > 0.0 && ir.w > 0.0) ? localCoverage(p, ir, i.inner, i.transform0.w, fr) : 0.0;
-				float bc = clamp(outer - innerCov, 0.0, 1.0);
+			if (border) {
+				float bc = clamp(outer - inner, 0.0, 1.0);
 				float dashed = i.params.y - (borderPaint ? 2.0 : 0.0);
 				if (dashed > 0.5) {
 					bc *= dash(p, i.rect, bw);
@@ -746,11 +740,8 @@ void main() {
 		} else if (kShadow && kind < 1.5) {
 			// An inner shadow blurs the hole, an outer one the box.
 			bool inside = i.params.y > 0.5;
-			bool cutout = i.uv.z > 0.0 && i.uv.w > 0.0;
 			float sigma = i.params.z;
-			float box = outer, hole = 0.0;
-			if (cutout && (!inside || sigma <= 0.0))
-				hole = localCoverage(p, i.uv, i.inner, i.transform0.w, fr);
+			float box = outer, hole = inner;
 			if (sigma > 0.0 && (!inside || cutout)) {
 				float blurred = boxShadow(p, inside ? i.uv : i.rect, sigma, inside ? i.inner : i.radii);
 				if (inside)
