@@ -707,22 +707,30 @@ void main() {
 	vec2 dtex = fwidth(vTex);
 	vec2 p = gP;
 	float kind = i.params.x;
+	// The driver inlines these functions. Compute the clip, the outer
+	// edge and the paint once each: duplicating the corner solver and the
+	// sixteen samples in every arm stalls a cold pipeline for seconds.
+	float clip = clipCoverage(i);
+	Frame fr = frameOf(i);
+	bool glyph = (kind >= 1.5 && kind < 3.5) || kind >= 4.5;
+	float outer = 1.0;
+	if (!glyph || (kTransformed && i.transform0.w > 0.5))
+		outer = localCoverage(p, i.rect, glyph ? vec4(0.0) : i.radii, i.transform0.w, fr);
 	// A plain fill (solid, not transformed, no border) is the first case of
 	// the chain below, without what the other kinds need before it.
 	vec4 res = vec4(0.0);
 	if (kPlain && (!kGeneral || (kind < 0.5 && i.transform0.w < 0.5 && i.params.z < 0.5 && !any(greaterThan(i.uv, vec4(0.0)))))) {
-		res = premul(i.color) * rectCoverage(p, i.rect, i.radii);
+		res = premul(i.color) * outer;
 	} else if (kGeneral) {
-		Frame fr = frameOf(i);
 		bool wide = globals.z > 0.5;
-		float glyphCov = kTransformed && i.transform0.w > 0.5 ? localCoverage(p, i.rect, vec4(0.0), 1.0, fr) : 1.0;
+		vec4 ink = vec4(0.0);
+		if ((kFill && kind < 0.5) || (kGlyph && kind >= 1.5 && kind < 2.5) || (kSubpixel && kind >= 4.5))
+			ink = paint(p, gl_FragCoord.xy, i.params.z, i.rect, i.color, i.color2, i.grad, wide);
 		if (kFill && kind < 0.5) {
-			float outer = localCoverage(p, i.rect, i.radii, i.transform0.w, fr);
 			// params.y: 1 dashes the border, 2 paints it with the gradient
 			// (the inside with plain color), 3 both.
 			bool borderPaint = i.params.y > 1.5;
-			vec4 pc = paint(p, gl_FragCoord.xy, i.params.z, i.rect, i.color, i.color2, i.grad, wide);
-			res = (borderPaint ? premul(i.color) : pc) * outer;
+			res = (borderPaint ? premul(i.color) : ink) * outer;
 			vec4 bw = i.uv; // top, right, bottom, left
 			if (any(greaterThan(bw, vec4(0.0)))) {
 				vec4 ir = vec4(i.rect.xy + bw.wx, i.rect.zw - bw.yz - bw.wx);
@@ -732,30 +740,31 @@ void main() {
 				if (dashed > 0.5) {
 					bc *= dash(p, i.rect, bw);
 				}
-				vec4 b = (borderPaint ? pc * vec4(i.border.rgb * i.border.a, i.border.a) : premul(i.border)) * bc;
+				vec4 b = (borderPaint ? ink * vec4(i.border.rgb * i.border.a, i.border.a) : premul(i.border)) * bc;
 				res = b + res * (1.0 - b.a);
 			}
-		} else if (kShadow && kind < 1.5 && i.params.y > 0.5) {
-			// An inner shadow: inside the box, what the hole, blurred, leaves.
-			float sigma = i.params.z;
-			float hole = 0.0;
-			if (i.uv.z > 0.0 && i.uv.w > 0.0) {
-				hole = sigma > 0.0 ? boxShadow(p, i.uv, sigma, i.inner) : localCoverage(p, i.uv, i.inner, i.transform0.w, fr);
-			}
-			res = premul(i.color) * (localCoverage(p, i.rect, i.radii, i.transform0.w, fr) * (1.0 - hole));
 		} else if (kShadow && kind < 1.5) {
+			// An inner shadow blurs the hole, an outer one the box.
+			bool inside = i.params.y > 0.5;
+			bool cutout = i.uv.z > 0.0 && i.uv.w > 0.0;
 			float sigma = i.params.z;
-			float s = sigma > 0.0 ? boxShadow(p, i.rect, sigma, i.radii) : localCoverage(p, i.rect, i.radii, i.transform0.w, fr);
-			if (i.uv.z > 0.0 && i.uv.w > 0.0) {
-				s *= 1.0 - localCoverage(p, i.uv, i.inner, i.transform0.w, fr); // outside the box casting it
+			float box = outer, hole = 0.0;
+			if (cutout && (!inside || sigma <= 0.0))
+				hole = localCoverage(p, i.uv, i.inner, i.transform0.w, fr);
+			if (sigma > 0.0 && (!inside || cutout)) {
+				float blurred = boxShadow(p, inside ? i.uv : i.rect, sigma, inside ? i.inner : i.radii);
+				if (inside)
+					hole = blurred;
+				else
+					box = blurred;
 			}
-			res = premul(i.color) * s;
+			res = premul(i.color) * (box * (1.0 - hole));
 		} else if (kGlyph && kind < 2.5) {
-			vec4 c = paint(p, gl_FragCoord.xy, i.params.z, i.rect, i.color, i.color2, i.grad, wide);
+			vec4 c = ink;
 			res = c * textCoverage(sampleLocal(uMask, vTex, i.uv, i.transform0.w).r, unpremul(c), i.inner.x, i.inner.y, i.radii) *
-				  glyphCov;
+				  outer;
 		} else if (kImage && kind < 3.5) {
-			res = sampleLocal(uColor, vTex, i.uv, i.transform0.w) * i.color.a * glyphCov;
+			res = sampleLocal(uColor, vTex, i.uv, i.transform0.w) * i.color.a * outer;
 		} else if (kImage && kind < 4.5) {
 			if (i.params.y > 1.5) {
 				// A frame of video: its luma and its chroma, converted.
@@ -776,14 +785,14 @@ void main() {
 					res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
 				}
 			}
-			res = tint(res, i.color) * localCoverage(p, i.rect, i.radii, i.transform0.w, fr);
+			res = tint(res, i.color) * outer;
 		} else if (kSubpixel) {
-			vec4 c = paint(p, gl_FragCoord.xy, i.params.z, i.rect, i.color, i.color2, i.grad, wide);
+			vec4 c = ink;
 			vec3 straight = unpremul(c);
 			if (kTransformed && i.transform0.w > 0.5) {
 				vec3 rgb = sampleLocal(uColor, vTex, i.uv, 1.0).rgb;
-				res = c * textCoverage((rgb.r + rgb.g + rgb.b) / 3.0, straight, i.inner.x, i.inner.y, i.radii) * glyphCov;
-				res *= clipCoverage(i) * i.params.w;
+				res = c * textCoverage((rgb.r + rgb.g + rgb.b) / 3.0, straight, i.inner.x, i.inner.y, i.radii) * outer;
+				res *= clip * i.params.w;
 				fragColor = res;
 #ifdef DUAL
 				fragAlpha = res.aaaa;
@@ -791,7 +800,7 @@ void main() {
 				return;
 			}
 			vec3 a = subpixelCoverage(sampleLocal(uColor, vTex, i.uv, i.transform0.w).rgb, straight, i.inner.x, i.inner.y, i.radii);
-			vec3 w = a * c.a * clipCoverage(i) * i.params.w;
+			vec3 w = a * c.a * clip * i.params.w;
 			float wa = (w.r + w.g + w.b) / 3.0;
 #ifdef DUAL
 			fragColor = vec4(straight * w, wa);
@@ -802,7 +811,7 @@ void main() {
 			return;
 		}
 	}
-	res *= clipCoverage(i) * i.params.w;
+	res *= clip * i.params.w;
 	fragColor = res;
 #ifdef DUAL
 	fragAlpha = res.aaaa;
