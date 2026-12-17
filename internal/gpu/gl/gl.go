@@ -48,6 +48,9 @@ func EffectSource(src string) string {
 	return "#define EFFECT\n" + shaderSource + "\n" + head + "\n" + src + "\n" + tail
 }
 
+// COMPLETION_STATUS_KHR (KHR_parallel_shader_compile).
+const glCompletionStatusKHR = 0x91B1
+
 // OpenGL enumerations.
 const (
 	glTriangleStrip      = 0x0005
@@ -131,7 +134,7 @@ type Renderer struct {
 	// shader (OpenGL 3.3, or GLES with EXT_blend_func_extended).
 	dual bool
 	// software tells that the context draws on the CPU (Software).
-	software bool
+	software     bool
 	maxSize      int
 	program      uint32
 	vao, buf     uint32
@@ -164,11 +167,12 @@ type Renderer struct {
 	// the specialized programs for non-general batch classes (compiled on
 	// first use), opaque the solid shader for opaque cores, and effects the
 	// programs of the effects drawn, made as first drawn.
-	header      string
-	headerPlain string
-	classes     [1 << gpu.NumClasses]*classProgram
-	opaque      *classProgram
-	effects     map[*scene.Effect]*effectProgram
+	header         string
+	headerPlain    string
+	classes        [1 << gpu.NumClasses]*classProgram
+	pendingClasses []uint32
+	opaque         *classProgram
+	effects        map[*scene.Effect]*effectProgram
 	// ubo holds the uniforms of the shader being drawn (package ui/shader),
 	// laid out in shaderBytes, which binding point 0 reads.
 	ubo         uint32
@@ -237,6 +241,7 @@ type effectProgram struct {
 // classProgram is the specialized program of a set of batch classes (or of
 // opaque fill cores), with program 0 when compiling it failed.
 type classProgram struct {
+	pending uint32 // WebGL program linking in the background
 	program uint32
 	uSize   int32
 	w, h    int
@@ -436,6 +441,23 @@ func (r *Renderer) bindShader(b gpu.Batch) {
 	}
 }
 
+// startLink queues a WebGL link. Asking for either shader's compile
+// status here would wait for the driver on the browser's main thread.
+func startLink(vertex, fragment string) uint32 {
+	program := glCreateProgram()
+	attach := func(kind uint32, src string) {
+		shader := glCreateShader(kind)
+		setShaderSource(shader, src)
+		glCompileShader(shader)
+		glAttachShader(program, shader)
+		glDeleteShader(shader)
+	}
+	attach(glVertexShader, vertex)
+	attach(glFragmentShader, fragment)
+	glLinkProgram(program)
+	return program
+}
+
 // link compiles a vertex and a fragment shader and links them.
 func link(vertex, fragment string) (uint32, error) {
 	vs, err := compile(glVertexShader, vertex)
@@ -452,6 +474,11 @@ func link(vertex, fragment string) (uint32, error) {
 	glAttachShader(program, vs)
 	glAttachShader(program, fs)
 	glLinkProgram(program)
+	return linked(program)
+}
+
+// linked checks a link, after completion for an asynchronous program.
+func linked(program uint32) (uint32, error) {
 	var ok int32
 	if glGetProgramiv(program, glLinkStatus, &ok); ok == 0 {
 		err := fmt.Errorf("gl: cannot link the shader: %s", programLog(program))
@@ -739,6 +766,9 @@ func (r *Renderer) Render(s *scene.Scene) error {
 
 func (r *Renderer) draw(s *scene.Scene) error {
 	r.frame++
+	if len(r.pendingClasses) > 0 {
+		r.finishClasses()
+	}
 	r.used = 0
 	glActiveTexture(glTexture0)
 	if err := r.syncAtlas(&r.mask, s.MaskAtlas, glR8, glRed); err != nil {
@@ -843,25 +873,59 @@ func normalizeClasses(cl uint32) uint32 {
 	return cl
 }
 
-// classProgramFor returns the specialized program for the classes cl,
-// compiling and caching it on first use; its program is 0 on failure.
+// classProgramFor returns the specialized program for the classes cl.
+// WebGL draws with the general program (program == 0 here) while waiting
+// for an optional specialization, or when the driver cannot link in parallel.
 func (r *Renderer) classProgramFor(cl uint32) *classProgram {
 	cl = normalizeClasses(cl)
 	if p := r.classes[cl]; p != nil {
 		return p
 	}
-	dual := r.dual && cl&(1<<gpu.ClassSubpixel) != 0
+	p := &classProgram{dual: r.dual && cl&(1<<gpu.ClassSubpixel) != 0}
+	r.classes[cl] = p
+	if runtime.GOOS == "js" && !hasExtension("GL_KHR_parallel_shader_compile") {
+		return p
+	}
 	header := r.headerPlain
-	if dual {
+	if p.dual {
 		header = r.header
 	}
 	defs := classDefines(cl)
-	p := &classProgram{dual: dual}
-	prog, err := link(header+"#define CLASS_VERTEX\n"+defs+classSource, header+"#define CLASS_FRAGMENT\n"+defs+shaderSource+"\n"+classSource)
+	vertex, fragment := header+"#define CLASS_VERTEX\n"+defs+classSource, header+"#define CLASS_FRAGMENT\n"+defs+shaderSource+"\n"+classSource
+	if runtime.GOOS == "js" {
+		p.pending = startLink(vertex, fragment)
+		r.pendingClasses = append(r.pendingClasses, cl)
+	} else {
+		prog, err := link(vertex, fragment)
+		p.finish(cl, prog, err)
+	}
+	return p
+}
+
+// finishClasses installs completed programs between frames, so batchKey
+// and drawing see the same program. Do not query uniforms while the driver
+// is still linking a sibling program: ANGLE can block on that query too.
+func (r *Renderer) finishClasses() {
+	for _, cl := range r.pendingClasses {
+		var done int32
+		glGetProgramiv(r.classes[cl].pending, glCompletionStatusKHR, &done)
+		if done == 0 {
+			return
+		}
+	}
+	for _, cl := range r.pendingClasses {
+		p := r.classes[cl]
+		prog, err := linked(p.pending)
+		p.pending = 0
+		p.finish(cl, prog, err)
+	}
+	r.pendingClasses = r.pendingClasses[:0]
+}
+
+func (p *classProgram) finish(cl, prog uint32, err error) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gl: class %#x shader: %v\n", cl, err)
-		r.classes[cl] = p
-		return p
+		return
 	}
 	p.program = prog
 	glUseProgram(prog)
@@ -874,8 +938,6 @@ func (r *Renderer) classProgramFor(cl uint32) *classProgram {
 			glUniform1i(l, u.unit)
 		}
 	}
-	r.classes[cl] = p
-	return p
 }
 
 // opaqueProgram returns the solid-color program for opaque fill cores,
@@ -1490,6 +1552,7 @@ func (r *Renderer) forget() {
 	r.program, r.vao, r.buf, r.empty, r.ubo = 0, 0, 0, 0, 0
 	r.sizeW, r.sizeH = 0, 0
 	r.down, r.blur, r.passVAO = passProgram{}, passProgram{}, 0
+	r.pendingClasses = nil
 	r.classes, r.opaque = [1 << gpu.NumClasses]*classProgram{}, nil
 	clear(r.effects)
 	r.grab, r.backdrop, r.backdropFB = texture{}, [2]texture{}, [2]uint32{}
@@ -1558,8 +1621,8 @@ func (r *Renderer) Release() {
 		}
 	}
 	for _, p := range r.classes {
-		if p != nil && p.program != 0 {
-			glDeleteProgram(p.program)
+		if p != nil && (p.program != 0 || p.pending != 0) {
+			glDeleteProgram(or(p.program, p.pending))
 		}
 	}
 	if r.opaque != nil && r.opaque.program != 0 {

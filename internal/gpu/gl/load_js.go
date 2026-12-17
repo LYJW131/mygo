@@ -19,7 +19,7 @@ type Context struct {
 	v  js.Value
 	id uintptr
 	// dual tells that the context has WEBGL_blend_func_extended, enabled.
-	dual bool
+	dual, parallel bool
 	// The pixel store's unpacking, which uploads read Go's pixels by.
 	unpackAlign, unpackRow int32
 	// scratch is a Uint8Array that Go's bytes are copied into for WebGL
@@ -70,6 +70,7 @@ func NewContext(canvas js.Value) (*Context, error) {
 func (c *Context) Renew() {
 	lastID++
 	c.id = lastID
+	c.parallel = !c.v.Call("getExtension", "KHR_parallel_shader_compile").IsNull()
 	c.dual = !c.v.Call("getExtension", "WEBGL_blend_func_extended").IsNull()
 	c.unpackAlign, c.unpackRow = 4, 0
 }
@@ -102,7 +103,7 @@ func hasContext() bool { return cur != nil }
 func contextVersion() (version int32, es bool) { return 30, true }
 
 func hasExtension(name string) bool {
-	return name == "GL_EXT_blend_func_extended" && cur.dual
+	return name == "GL_EXT_blend_func_extended" && cur.dual || name == "GL_KHR_parallel_shader_compile" && cur.parallel
 }
 
 func versionString() string { return cur.v.Call("getParameter", glVersion).String() }

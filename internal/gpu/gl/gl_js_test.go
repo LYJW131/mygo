@@ -147,15 +147,60 @@ func withoutSubpixelGlyphs(s *scene.Scene) {
 // A failed fill specialization silently falls back to the general shader,
 // so rendering the right pixels alone does not catch a broken program.
 func TestWebGLFillPrograms(t *testing.T) {
-	canvas(t, 32, 32)
+	c, _ := canvas(t, 32, 32)
+	if !c.parallel {
+		t.Skip("no parallel compile")
+	}
 	r, err := New()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer r.Release()
 	for _, mask := range []uint32{1 << gpu.ClassFill, 1<<gpu.ClassFill | 1<<gpu.ClassGlyph} {
+		p := r.classProgramFor(mask)
+		awaitProgram(t, p.pending)
+		r.finishClasses()
 		if p := r.classProgramFor(mask); p.program == 0 {
 			t.Errorf("could not link WebGL fill program %#x", mask)
 		}
+	}
+}
+
+// A new combination of draw classes can appear on any scroll frame. That
+// frame must draw the same pixels without waiting for the driver to link it.
+func TestWebGLDoesNotWaitForNewClasses(t *testing.T) {
+	c, _ := canvas(t, 32, 32)
+	if !c.parallel {
+		t.Skip("no parallel compile")
+	}
+	r, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Release()
+	p := r.classProgramFor(1<<gpu.ClassFill | 1<<gpu.ClassImage)
+	if p.program != 0 || p.pending == 0 {
+		t.Error("first use synchronously linked a new specialization")
+	}
+}
+
+// Let the browser finish queued work. Completion, not elapsed time,
+// determines when the test proceeds.
+func awaitProgram(t *testing.T, program uint32) {
+	t.Helper()
+	if program == 0 {
+		t.Fatal("no pending program")
+	}
+	tick := make(chan struct{}, 1)
+	frame := js.FuncOf(func(js.Value, []js.Value) any { tick <- struct{}{}; return nil })
+	defer frame.Release()
+	for {
+		var done int32
+		glGetProgramiv(program, glCompletionStatusKHR, &done)
+		if done != 0 {
+			return
+		}
+		js.Global().Call("requestAnimationFrame", frame)
+		<-tick
 	}
 }
