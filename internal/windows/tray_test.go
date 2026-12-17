@@ -97,6 +97,21 @@ func TestTrayRefused(t *testing.T) {
 	tr.Destroy()
 }
 
+// TestTrayNotificationIcon keeps a notification's temporary icon hidden
+// both when adding it and when showing the balloon.
+func TestTrayNotificationIcon(t *testing.T) {
+	b := &Backend{}
+	for _, flags := range []uint32{0, nifInfo} {
+		d := (&tray{b: b, temporary: true}).data(flags)
+		if d.Flags&nifState == 0 || d.State != nisHidden || d.StateMask != nisHidden {
+			t.Errorf("flags %#x: the temporary icon is not hidden", flags)
+		}
+		if d := (&tray{b: b}).data(flags); d.Flags&nifState != 0 {
+			t.Errorf("flags %#x: a tray icon sets its visibility", flags)
+		}
+	}
+}
+
 // TestTraysAppearanceTemporary turns the taskbar dark or light while a
 // notification's temporary icon shows: it has no handler to tell.
 func TestTraysAppearanceTemporary(t *testing.T) {

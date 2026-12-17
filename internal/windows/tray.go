@@ -45,8 +45,11 @@ const (
 	nifMessage = 0x01
 	nifIcon    = 0x02
 	nifTip     = 0x04
+	nifState   = 0x08
 	nifInfo    = 0x10
 	nifShowTip = 0x80
+
+	nisHidden = 0x01
 
 	niifNone      = 0x00
 	niifUser      = 0x04
@@ -128,6 +131,11 @@ func (t *tray) data(flags uint32) notifyIconData {
 	if t.tip != "" {
 		d.Flags |= nifTip | nifShowTip
 		copyUTF16(d.Tip[:], t.tip)
+	}
+	if t.temporary {
+		// An icon made just for a balloon need not show in the tray.
+		d.Flags |= nifState
+		d.State, d.StateMask = nisHidden, nisHidden
 	}
 	return d
 }
