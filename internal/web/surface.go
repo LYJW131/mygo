@@ -53,6 +53,7 @@ type surface struct {
 	global               []listener
 	observer             js.Value
 	closed               bool
+	firstFrame           bool
 	composing            bool
 	text                 platform.TextInputState
 	// copied tells that a key copying went to the content, which the copy
@@ -72,7 +73,10 @@ type surface struct {
 
 func newSurface(w *window) (*surface, error) {
 	doc := js.Global().Get("document")
-	s := &surface{w: w, scale: 1}
+	s := &surface{w: w, scale: 1, firstFrame: true}
+	// ShowInactive needs layout and Show needs focus, but an empty
+	// canvas shouldn't cover the host's loading UI while programs link.
+	w.el.Call("setAttribute", "data-mygo-pending", "")
 	s.canvas = doc.Call("createElement", "canvas")
 	s.canvas.Set("tabIndex", -1)
 	s.input = doc.Call("createElement", "textarea")
@@ -869,6 +873,10 @@ func (s *surface) drawFrame() {
 		s.canvas.Set("height", ph)
 	}
 	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
+	if s.firstFrame {
+		s.firstFrame = false
+		s.w.el.Call("removeAttribute", "data-mygo-pending")
+	}
 }
 
 func (s *surface) Native() platform.SurfaceNative {

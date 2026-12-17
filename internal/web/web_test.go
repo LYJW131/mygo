@@ -524,3 +524,31 @@ func TestMainBeforeInit(t *testing.T) {
 		t.Error("a goroutine other than main passes for the main thread before Init")
 	}
 }
+
+// During parallel linking even a window with an opaque background must let
+// the page's loading UI show and accept clicks until a frame can replace it.
+func TestWindowRevealsFirstFrame(t *testing.T) {
+	g := js.Global()
+	if g.Get("document").IsUndefined() {
+		t.Skip("needs a browser window")
+	}
+	t.Setenv("MYGO_GPU", "0")
+	h := &pointerEventRecorder{}
+	c := platform.Color{A: 255}
+	w, err := newWindow(&Backend{}, &platform.WindowOptions{BackgroundColor: &c}, h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.el.Call("remove")
+	defer w.s.close()
+	w.ShowInactive()
+	g.Call("cancelAnimationFrame", w.s.request)
+	style := g.Call("getComputedStyle", w.el)
+	if style.Get("opacity").String() != "0" || style.Get("pointerEvents").String() != "none" {
+		t.Error("empty window obscures the loader before it draws")
+	}
+	w.s.drawFrame()
+	if h.event.Kind != platform.SurfaceFrame || style.Get("opacity").String() != "1" || style.Get("pointerEvents").String() == "none" {
+		t.Errorf("first frame is not visible and interactive: %v", h.event.Kind)
+	}
+}
