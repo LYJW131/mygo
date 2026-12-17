@@ -62,7 +62,11 @@ func (d *compDecoder) Next() (ui.VideoFrame, error) {
 			return ui.VideoFrame{}, err
 		}
 	} else {
-		d.r.submit(d.s.build(d.next))
+		sc := d.s.build(d.next)
+		if d.s.err != nil {
+			return ui.VideoFrame{}, d.s.err
+		}
+		d.r.submit(sc)
 		pix, _ = d.r.pixels()
 	}
 	if d.img == nil {
@@ -93,6 +97,9 @@ func (d *compDecoder) Seek(t time.Duration) (time.Duration, error) {
 	}
 	for ; d.next < target; d.next++ {
 		d.s.build(d.next)
+		if d.s.err != nil {
+			return 0, d.s.err
+		}
 	}
 	return d.s.at(target), nil
 }

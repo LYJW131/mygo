@@ -484,51 +484,16 @@ func (t *Tester) Stats() Stats {
 
 // find returns the first node whose label or text is s, as findAll
 // orders them.
-func (t *Tester) find(s string) nodeID {
-	var found nodeID
-	t.walkLabeled(s, func(id nodeID) bool { found = id; return true })
-	return found
-}
+func (t *Tester) find(s string) nodeID { return t.e.find(s) }
 
 // findAll returns the nodes whose label or text is s: those of the
 // layers on top first, each in tree order.
-func (t *Tester) findAll(s string) []nodeID {
-	var out []nodeID
-	t.walkLabeled(s, func(id nodeID) bool { out = append(out, id); return false })
-	return out
-}
+func (t *Tester) findAll(s string) []nodeID { return t.e.findAll(s) }
 
 // walkLabeled calls fn with each node shown whose label or text is s,
 // those of the layers on top first, each in tree order, until fn
 // returns true.
-func (t *Tester) walkLabeled(s string, fn func(nodeID) bool) {
-	e := t.e
-	var walk func(nodeID) bool
-	walk = func(id nodeID) bool {
-		n := e.n(id)
-		if n.flags&(flagHidden|flagExiting) != 0 && !e.runShown(id) {
-			return false
-		}
-		if x := e.ext[id]; x != nil && x.label == s || (n.kind == kindText || n.kind == kindRun) && e.texts[id] == s {
-			if fn(id) {
-				return true
-			}
-		}
-		for c := n.first; c != 0; c = e.n(c).next {
-			if walk(c) {
-				return true
-			}
-		}
-		return false
-	}
-	// The layers on top first: what shows above is what a user reaches.
-	for i := len(e.layers) - 1; i >= 0; i-- {
-		if walk(e.layers[i].root) {
-			return
-		}
-	}
-	walk(e.root)
-}
+func (t *Tester) walkLabeled(s string, fn func(nodeID) bool) { t.e.walkLabeled(s, fn) }
 
 // Find returns the box of the element labeled or showing s, in the
 // window's DIPs, as it shows: moved, scaled and turned by the poses and
@@ -563,57 +528,11 @@ func (t *Tester) Click(s string) error {
 }
 
 // clickTarget returns the element Click clicks for s.
-func (t *Tester) clickTarget(s string) (nodeID, error) {
-	e := t.e
-	ids := t.findAll(s)
-	if len(ids) == 0 {
-		return 0, fmt.Errorf("ui: no element labeled %q among %q", s, t.Texts())
-	}
-	var plain nodeID
-	for _, id := range ids {
-		r := e.shownBox(id)
-		if !t.reachable(r) {
-			continue
-		}
-		if taken, own := t.pageTakes(id, r); taken {
-			// A web view takes the press, whatever is over it.
-			if own {
-				return id, nil
-			}
-			continue
-		}
-		if _, under := e.hitUnder(r.Center()); under != 0 {
-			if bar, _, _ := e.barAt(under, r.Center()); bar != 0 {
-				// A scroll bar that shows takes the press.
-				continue
-			}
-		}
-		h := e.hit(r.Center())
-		e.hitScroller = 0
-		want, got := e.pressTarget(id), e.pressTarget(h)
-		if e.n(id).kind == kindRun && h != 0 && h == e.paraOf(e.n(id).parent) {
-			// A run of a RichText: its paragraph takes the press, for it.
-			got = want
-		}
-		if want != 0 && got == want {
-			return id, nil
-		}
-		if want == 0 && got == 0 && plain == 0 {
-			plain = id
-		}
-	}
-	if plain != 0 {
-		return plain, nil
-	}
-	return 0, fmt.Errorf("ui: no element labeled %q takes a click at its middle: another or a scroll bar covers it, it has no size, or it is outside the window", s)
-}
+func (t *Tester) clickTarget(s string) (nodeID, error) { return t.e.clickTarget(s) }
 
 // reachable reports whether the middle of r, a box of the content, is in
 // the window, where the pointer reaches it.
-func (t *Tester) reachable(r Rect) bool {
-	c := r.Center()
-	return r.W > 0 && r.H > 0 && c.X >= 0 && c.Y >= 0 && c.X < t.e.width && c.Y < t.e.height
-}
+func (t *Tester) reachable(r Rect) bool { return t.e.reachable(r) }
 
 // rightClickTarget returns the element labeled or showing s a right-click
 // at its middle opens the context menu of: its own, or the one around it
@@ -621,44 +540,7 @@ func (t *Tester) reachable(r Rect) bool {
 // control without one, as a list's row, opens the menu of the content it
 // holds there (#1414), unless that content takes presses of its own.
 // Where no menu opens, the right-click reaches what Click would.
-func (t *Tester) rightClickTarget(s string) (nodeID, error) {
-	e := t.e
-	ids := t.findAll(s)
-	if len(ids) == 0 {
-		return 0, fmt.Errorf("ui: no element labeled %q among %q", s, t.Texts())
-	}
-	for _, id := range ids {
-		r := e.shownBox(id)
-		if !t.reachable(r) {
-			continue
-		}
-		if taken, own := t.pageTakes(id, r); taken {
-			if own {
-				return id, nil
-			}
-			continue
-		}
-		d := e.deepHit(r.Center())
-		e.hitScroller = 0
-		want, got := e.menuOwner(id), e.menuOwner(d)
-		if e.n(id).kind == kindRun && got != 0 && got == e.menuOwner(e.paraOf(e.n(id).parent)) {
-			// A run of a RichText: its paragraph opens the run's menu
-			// where its words are.
-			got = want
-		}
-		switch {
-		case got == 0 && want == 0:
-			if c, err := t.clickTarget(s); err == nil && c == id {
-				return id, nil
-			}
-		case got == want:
-			return id, nil
-		case want == 0 && e.inside(d, id) && e.pressTarget(d) == e.pressTarget(id):
-			return id, nil
-		}
-	}
-	return 0, fmt.Errorf("ui: no element labeled %q opens its own menu at its middle: another covers it, it has no size, or it is outside the window", s)
-}
+func (t *Tester) rightClickTarget(s string) (nodeID, error) { return t.e.rightClickTarget(s) }
 
 // menuOwner returns the innermost of id and the elements around it with
 // a context menu, which a right-click on id opens, 0 for none.
@@ -789,12 +671,7 @@ func (t *Tester) Key(mods Modifiers, key Key) {
 // macOS, chords with Ctrl or Super go to the content, and the composition
 // stays as it is.
 func (t *Tester) composingKey(mods Modifiers) bool {
-	in := t.h.input
-	if !in.Active || in.NoInputMethod || in.Client == nil || platform.Modifiers(mods)&(platform.ModCtrl|platform.ModSuper) != 0 {
-		return false
-	}
-	_, marked := in.Client.MarkedRange()
-	return marked
+	return composingKeyFor(t.h.input, mods)
 }
 
 // Type types s into the element with the focus, as an input method
@@ -952,58 +829,13 @@ func (t *Tester) Close() { t.e.close() }
 // what it shows. A label naming an element by what it shows, as a
 // button's, is its text alone, and a text input's placeholder is none
 // of them.
-func (t *Tester) Texts() []string {
-	var out []string
-	e := t.e
-	var walk func(nodeID)
-	walk = func(id nodeID) {
-		n := e.n(id)
-		if n.flags&(flagHidden|flagExiting) != 0 {
-			return
-		}
-		if x := e.ext[id]; x != nil && x.label != "" && !t.labelShown(id, x) {
-			out = append(out, x.label)
-		}
-		if n.kind == kindText {
-			out = append(out, e.texts[id])
-		}
-		for c := n.first; c != 0; c = e.n(c).next {
-			walk(c)
-		}
-	}
-	walk(e.root)
-	for _, l := range e.layers {
-		walk(l.root)
-	}
-	return out
-}
+func (t *Tester) Texts() []string { return t.e.shownTexts() }
 
 // labelShown reports whether the label of id says no more than the
 // element shows: the texts inside it, as a button's or a check box's
 // label, or the placeholder of an input, which names it while it has
 // none of its own.
-func (t *Tester) labelShown(id nodeID, x *nodeExt) bool {
-	if _, ok := x.widget.(*textEdit); ok && !x.named {
-		return true
-	}
-	e := t.e
-	var shown []string
-	var walk func(nodeID)
-	walk = func(id nodeID) {
-		n := e.n(id)
-		if n.flags&(flagHidden|flagExiting) != 0 {
-			return
-		}
-		if n.kind == kindText && e.texts[id] != "" {
-			shown = append(shown, e.texts[id])
-		}
-		for c := n.first; c != 0; c = e.n(c).next {
-			walk(c)
-		}
-	}
-	walk(id)
-	return len(shown) > 0 && (x.label == strings.Join(shown, "") || x.label == strings.Join(shown, " "))
-}
+func (t *Tester) labelShown(id nodeID, x *nodeExt) bool { return t.e.labelShown(id, x) }
 
 // HasText reports whether the window shows a text or a label containing
 // s, as Texts lists them: "3 items" of "Deleted 3 items". HasExactText

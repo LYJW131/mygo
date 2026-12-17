@@ -41,6 +41,7 @@ type Recorder struct {
 	// start is the time of the first frame, and now the time of the
 	// frame being made.
 	start, now time.Time
+	held       Modifiers
 	closed     bool
 }
 
@@ -181,12 +182,13 @@ type recordHost struct {
 	mu     sync.Mutex
 	posted []func()
 	clip   testClipboard
+	input  platform.TextInputState
 }
 
 func (h *recordHost) requestFrame()                            { h.asked = true }
 func (h *recordHost) present(s *scene.Scene)                   { h.last = s }
 func (h *recordHost) setCursor(style.CursorShape)              {}
-func (h *recordHost) setTextInput(platform.TextInputState)     {}
+func (h *recordHost) setTextInput(s platform.TextInputState)   { h.input = s }
 func (h *recordHost) updateAccessibility(*platform.AccessTree) {}
 func (h *recordHost) clipboard() clipboard                     { return &h.clip }
 func (h *recordHost) now() time.Time                           { return h.clock }
@@ -281,6 +283,25 @@ func (r *Recorder) Do(fn func()) {
 // Now returns the time of the frame being made, or of the last one: the
 // view's clock.
 func (r *Recorder) Now() time.Time { return r.now }
+
+// Scale returns how many device pixels a DIP is for the Recorder's frames.
+func (r *Recorder) Scale() float32 { return r.e.scale }
+
+// AdvanceTo moves the Recorder's clock forward to time at from the first
+// frame's without laying out or painting a frame yet, so input events
+// injected immediately before Frame(at, ...) carry that frame's timestamp.
+// Times earlier than the current clock are ignored.
+func (r *Recorder) AdvanceTo(at time.Duration) {
+	if r.closed {
+		panic("ui: Recorder used after Close")
+	}
+	onGraph(func() {
+		if t := r.start.Add(at); t.After(r.now) {
+			r.now = t
+			r.h.clock = r.now
+		}
+	})
+}
 
 // Frame lays out and paints the frame at time at from the first frame's,
 // after fn, unless nil, ran (as Do runs it), and returns the frame for a

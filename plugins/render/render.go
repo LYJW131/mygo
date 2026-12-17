@@ -66,6 +66,14 @@ type Composition struct {
 	// way each time, and read what it shares, never change it.
 	View func(f Frame)
 
+	// BeforeFrame, when non-nil, runs right before each frame (at sub-frame 0)
+	// with rec's clock already set to that frame's timestamp, so callers can
+	// query laid-out bounds and inject pointer, scroll, keyboard, or appearance
+	// events deterministically on the exact frame they occur. When BeforeFrame
+	// is set and Options.Workers is 0, rendering defaults to 1 worker so
+	// stateful interactive views execute sequentially.
+	BeforeFrame func(frame int, rec *ui.Recorder) error
+
 	// Background fills the frames behind the view; zero is the theme's
 	// background. Transparent leaves what the view does not paint
 	// transparent instead, for the codecs with alpha (ProRes4444) and
@@ -361,6 +369,8 @@ type session struct {
 	// current tells that the drawer holds the scene built last: it drew
 	// it, or a scene showing the same.
 	current bool
+	// err holds the first error returned by Composition.BeforeFrame.
+	err error
 }
 
 func newSession(comp Composition) *session {
@@ -403,9 +413,19 @@ func (s *session) build(i int) *scene.Scene { return s.buildAt(i, 0) }
 // buildAt builds frame i at sub frames from its time, as a sample of
 // motion blur does.
 func (s *session) buildAt(i int, sub float64) *scene.Scene {
+	if s.err != nil {
+		return nil
+	}
 	at := s.at(i)
 	if sub != 0 {
 		at = time.Duration(math.Round((float64(i) + sub) * float64(s.den) * float64(time.Second) / float64(s.num)))
+	}
+	if sub == 0 && s.comp.BeforeFrame != nil {
+		s.rec.AdvanceTo(at)
+		if err := s.comp.BeforeFrame(i, s.rec); err != nil {
+			s.err = err
+			return nil
+		}
 	}
 	sc := s.rec.Frame(at, func() { s.pos.Set(position{i, sub}) })
 	if len(s.voices) > 0 {
@@ -472,7 +492,11 @@ func (s *session) blurred(i int, d drawer) ([]byte, error) {
 	n, shutter := s.comp.MotionBlur.shutter()
 	var pix []byte
 	for k := n - 1; k >= 0; k-- {
-		if err := s.drawn(d, s.buildAt(i, -shutter*float64(k)/float64(n))); err != nil {
+		sc := s.buildAt(i, -shutter*float64(k)/float64(n))
+		if s.err != nil {
+			return nil, s.err
+		}
+		if err := s.drawn(d, sc); err != nil {
 			return nil, err
 		}
 		var err error
@@ -566,6 +590,9 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 			return err
 		}
 		s.build(i)
+		if s.err != nil {
+			return s.err
+		}
 	}
 	// prev is the frame drawn last, whose pixels are not written yet, or
 	// -1.
@@ -591,6 +618,9 @@ func run(ctx context.Context, comp Composition, o Options, open func(*session, d
 			continue
 		}
 		sc := s.build(i)
+		if s.err != nil {
+			return s.err
+		}
 		held := hold != nil && i > from && s.held(i)
 		if scenes != nil {
 			if held {
@@ -683,6 +713,9 @@ func soundtrack(ctx context.Context, comp Composition, from, to int) ([]int16, e
 			return nil, err
 		}
 		s.build(i)
+		if s.err != nil {
+			return nil, s.err
+		}
 		if i < from {
 			continue
 		}

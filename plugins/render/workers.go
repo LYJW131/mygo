@@ -32,6 +32,9 @@ const maxAutoWorkers = 4
 func (o Options) workers(comp Composition, frames int) int {
 	n := o.Workers
 	if n <= 0 {
+		if comp.BeforeFrame != nil {
+			return 1
+		}
 		n = min(runtime.GOMAXPROCS(0)/2, maxAutoWorkers)
 	}
 	return max(min(n, frames), 1)
@@ -153,10 +156,18 @@ func (w *worker) run(comp Composition, r Renderer, from, first, to, step int, ho
 		if i < first || (i-first)%step != 0 {
 			if i < from || samples <= 1 {
 				s.build(i)
+				if s.err != nil {
+					send(drawn{err: s.err})
+					return
+				}
 				continue
 			}
 			for k := samples - 1; k >= 0; k-- {
 				s.buildAt(i, -shutter*float64(k)/float64(samples))
+				if s.err != nil {
+					send(drawn{err: s.err})
+					return
+				}
 			}
 			continue
 		}
@@ -174,6 +185,10 @@ func (w *worker) run(comp Composition, r Renderer, from, first, to, step int, ho
 			held = holds && i > from && s.held(i)
 		} else {
 			sc := s.build(i)
+			if s.err != nil {
+				send(drawn{err: s.err})
+				return
+			}
 			// A frame showing what the drawer holds is not drawn again.
 			if held = holds && i > from && s.held(i); !held {
 				if err = s.drawn(d, sc); err == nil {
