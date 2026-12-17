@@ -17,10 +17,13 @@ func fakeCanvas(t *testing.T) {
 	}
 	measure := js.FuncOf(func(this js.Value, args []js.Value) any {
 		return map[string]any{
-			"width":                   10 * utf8.RuneCountInString(args[0].String()),
-			"fontBoundingBoxAscent":   8,
-			"fontBoundingBoxDescent":  2,
-			"actualBoundingBoxAscent": 5,
+			"width":                    10 * utf8.RuneCountInString(args[0].String()),
+			"fontBoundingBoxAscent":    8,
+			"fontBoundingBoxDescent":   2,
+			"actualBoundingBoxAscent":  5,
+			"actualBoundingBoxDescent": 2,
+			"actualBoundingBoxLeft":    0,
+			"actualBoundingBoxRight":   10,
 		}
 	})
 	getContext := js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -176,13 +179,36 @@ func TestCanvasSharedMeasurements(t *testing.T) {
 }
 
 // An enlarged glyph grows the scratch canvas. Resizing resets the canvas
-// state, including fontKerning. Measuring the next word must use the same
-// kerning policy as the cached prefixes it will be combined with.
+// state, including fontKerning. The next measurement must still honor
+// the requested kerning even if it matches the previous setting.
 func TestCanvasKerningAfterResize(t *testing.T) {
-	if js.Global().Get("document").IsUndefined() {
-		t.Skip("requires the browser's 2D canvas")
-	}
+	g := js.Global()
+	mock := g.Get("document").IsUndefined() && g.Get("OffscreenCanvas").IsUndefined()
+	fakeCanvas(t)
 	e := newCanvas()
+	if mock {
+		// Node has no canvas. A resize resets the drawing state even
+		// when the new dimensions are the same.
+		reset := js.FuncOf(func(js.Value, []js.Value) any {
+			e.ctx.Set("fontKerning", "auto")
+			return nil
+		})
+		defer reset.Release()
+		for _, key := range []string{"width", "height"} {
+			g.Get("Object").Call("defineProperty", e.canvas, key, map[string]any{"set": reset})
+		}
+		e.ctx.Set("fontKerning", "auto")
+		noop := js.FuncOf(func(js.Value, []js.Value) any { return nil })
+		defer noop.Release()
+		for _, name := range []string{"clearRect", "setTransform", "fillText"} {
+			e.ctx.Set(name, noop)
+		}
+		pixels := js.FuncOf(func(_ js.Value, args []js.Value) any {
+			return map[string]any{"data": g.Get("Uint8ClampedArray").New(4 * args[2].Int() * args[3].Int())}
+		})
+		defer pixels.Release()
+		e.ctx.Set("getImageData", pixels)
+	}
 	if e.ctx.Get("fontKerning").IsUndefined() {
 		t.Skip("browser has no fontKerning")
 	}

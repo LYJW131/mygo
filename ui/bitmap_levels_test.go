@@ -202,11 +202,23 @@ func TestBitmapUpdateRedoesLevels(t *testing.T) {
 // half-way rounding and an unmatched last row or column.
 func TestHalveChannels(t *testing.T) {
 	t.Parallel()
-	for _, size := range [][2]int{{1, 1}, {3, 1}, {1, 6}, {8, 8}, {17, 13}, {91, 48}} {
+	for _, size := range [][2]int{{1, 1}, {4, 2}, {3, 1}, {1, 6}, {8, 8}, {17, 13}, {91, 48}} {
 		w, h := size[0], size[1]
 		img := image.NewRGBA(image.Rect(0, 0, w, h))
 		for i := range img.Pix {
 			img.Pix[i] = byte(255 - (i*41+i/9)%256)
+		}
+		if w == 4 {
+			// White and red blocks exercise maximum sums next to zeroes.
+			for y := range h {
+				for x := range w {
+					c := color.RGBA{255, 255, 255, 255}
+					if x >= 2 {
+						c.G, c.B = 0, 0
+					}
+					img.SetRGBA(x, y, c)
+				}
+			}
 		}
 		level := halve(NewBitmap(img).img)
 		for y := range level.H {
@@ -227,7 +239,7 @@ func TestHalveChannels(t *testing.T) {
 	}
 }
 
-func BenchmarkHalveArtwork(b *testing.B) {
+func BenchmarkHalve1200(b *testing.B) {
 	img := NewBitmap(image.NewRGBA(image.Rect(0, 0, 1200, 1200))).img
 	dst := halve(img)
 	for b.Loop() {
