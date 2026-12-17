@@ -550,6 +550,8 @@ func (s *composedSurface) Native() platform.SurfaceNative {
 // first frame; and a composed window, whose frames in memory need the
 // device too, waits as before.
 func TestFirstFrameShowsBeforeTheDevice(t *testing.T) {
+	old := prepareGPU
+	t.Cleanup(func() { prepareGPU = old })
 	made := false
 	var asked []func()
 	prepareGPU = func(_ platform.Surface, ready func()) bool {
@@ -558,10 +560,14 @@ func TestFirstFrameShowsBeforeTheDevice(t *testing.T) {
 		}
 		return made
 	}
-	t.Cleanup(func() { prepareGPU = nil })
 	var renderers []*testGPU
+	var waiting []bool
 	host := func() (*windowHost, *testSurface, func(), func()) {
-		h, s, frame := windowGPUHost(t, nil, func() (gpuRenderer, error) {
+		h, s, frame := windowGPUHost(t, func() {
+			c := Current()
+			Effect(func() { waiting = append(waiting, c.PreparingGPU()) })
+			Text("Hello")
+		}, func() (gpuRenderer, error) {
 			g := &testGPU{}
 			renderers = append(renderers, g)
 			return g, nil
@@ -593,9 +599,15 @@ func TestFirstFrameShowsBeforeTheDevice(t *testing.T) {
 	if s.pixels != 2 || len(renderers) != 0 || len(asked) != 2 {
 		t.Fatalf("second frame, the device being made: %d frames in memory, %d renderers, asked %d times", s.pixels, len(renderers), len(asked))
 	}
+	if !slices.Equal(waiting, []bool{true}) {
+		t.Fatalf("preparing before the device is made: %v", waiting)
+	}
 	made = true
 	asked[1]()
 	run()
+	if !slices.Equal(waiting, []bool{true, false}) {
+		t.Fatalf("preparing after the device is made: %v", waiting)
+	}
 	if h.gpuWaiting || !h.e.dirty() {
 		t.Fatalf("once the device is made: waiting %v, to paint again %v", h.gpuWaiting, h.e.dirty())
 	}
@@ -605,6 +617,9 @@ func TestFirstFrameShowsBeforeTheDevice(t *testing.T) {
 	}
 	h, s, frame, _ = host()
 	frame()
+	if !slices.Equal(waiting, []bool{true, false, false}) {
+		t.Fatalf("preparing in the next window: %v", waiting)
+	}
 	if s.pixels != 0 || len(renderers) != 2 || renderers[1].frames != 1 {
 		t.Fatalf("device made: %d frames in memory, %d renderers", s.pixels, len(renderers))
 	}

@@ -295,6 +295,7 @@ type windowHost struct {
 	// renderer needs is made off the main thread (prepareGPU), and
 	// gpuAsked that a frame asked for it, which one does once.
 	gpuWaiting, gpuAsked bool
+	gpuWaitingSig        changeSig
 	retryAt              time.Time
 	backoff              time.Duration
 	soft                 raster.Renderer
@@ -819,7 +820,23 @@ func (h *windowHost) gpuReady() {
 	if h.detached {
 		return
 	}
+	h.e.changed(h.gpuWaitingSig)
 	h.e.markAll(dirtyPaint)
+}
+
+// PreparingGPU reports whether this window draws in memory while the
+// device for its first GPU frame is being made. A binding, memo or effect
+// reading it runs again when preparation finishes, even if the window
+// will keep drawing in memory. A view can ease in an expensive background
+// then, without waiting to show its controls. For a drawing that depends
+// on how the current frame renders, see Painter.Accelerated.
+func (c *Context) PreparingGPU() bool {
+	h, ok := c.e.host.(*windowHost)
+	if !ok || !h.waitGPU() {
+		return false
+	}
+	readWindowValue(&h.gpuWaitingSig)
+	return true
 }
 
 // wideRenderer is a GPU renderer that can draw the colors of scenes

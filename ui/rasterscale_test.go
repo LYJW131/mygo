@@ -693,3 +693,44 @@ func BenchmarkOverscrollStretchText(b *testing.B) {
 		tt.Frame()
 	}
 }
+
+// A common run can be made ready without painting it or adding nodes.
+// Drawing it at the content scale should need no further rasterization.
+func TestPrepareText(t *testing.T) {
+	show := NewSignal[*TextLayout](nil)
+	var ctx *Context
+	var drawn bool
+	ink := style.RGB(44, 55, 66)
+	tt := NewTester(func() {
+		ctx = Current()
+		ctx.Root().Style(style.Background(style.Transparent))
+		DynamicOn(show.Get, func(l *TextLayout) {
+			if l != nil {
+				Box().Style(style.Width(200), style.Height(50)).Draw(func(p *Painter, r Rect) {
+					drawn = true
+					p.Text(l, 0, 0, ink)
+				})
+			}
+		})
+	}, 200, 50)
+	defer tt.Close()
+	tt.SetScale(2)
+	ctx.SetZoom(1.25)
+	tt.Frame()
+	atlas := tt.e.text.MaskAtlas
+	before := atlas.Version()
+	layout := ctx.ShapeText("0123456789", style.FontSize(18), 0)
+	ctx.PrepareText(layout, ink)
+	ready := atlas.Version()
+	if ready == before {
+		t.Fatal("no glyph prepared")
+	}
+	show.Set(layout)
+	tt.Frame()
+	if !drawn {
+		t.Fatal("no text drawn")
+	}
+	if atlas.Version() != ready {
+		t.Error("rasterized the same glyphs again")
+	}
+}

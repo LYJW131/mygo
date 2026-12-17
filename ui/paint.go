@@ -1654,6 +1654,27 @@ func (c *Context) ShapeText(s string, attrs style.Attr, width float32) *TextLayo
 	return e.text.Layout(shapeParams(s, st, fam, size, width))
 }
 
+// PrepareText rasterizes the glyphs of a short layout as for Painter.Text
+// at the origin, at the current content scale and without subpixel color.
+// It paints nothing. A view can prepare a few common glyphs between
+// frames, for example the digits of a counter before it comes into view.
+// A different placement or a full atlas can still mean rasterizing again.
+func (c *Context) PrepareText(l *TextLayout, ink style.Color) {
+	if l == nil {
+		return
+	}
+	e := c.e
+	ink = e.theme.Resolve(ink)
+	shade := text.ShadeOf(ink.R, ink.G, ink.B)
+	for _, line := range l.Lines {
+		for _, g := range line.Glyphs {
+			if !g.Object {
+				e.text.Glyph(g.Font, g.ID, e.scale, g.X*e.scale, shade, false, true)
+			}
+		}
+	}
+}
+
 // ShapeRichText lays spans out as a RichText of the window shows them,
 // wrapping at width (0 for none): each span in the font its Style gives
 // over attrs', and attrs in the theme's font and size where it names
