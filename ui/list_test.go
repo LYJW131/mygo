@@ -1040,3 +1040,26 @@ func TestListRowsTakePressesWhenUsed(t *testing.T) {
 		}
 	}
 }
+
+// After showing the visible rows the app can prepare the next ones for
+// Tab, without having to scroll, resize, or replace the list's items.
+func TestListUpdatesOverscanAfterShowing(t *testing.T) {
+	var l *ListElement[int, int]
+	tt := NewTester(func() {
+		l = List(ints(100), self, textRow).RowHeight(20).Overscan(0)
+	}, 300, 400)
+	if _, ok := tt.Find("Row 20"); ok {
+		t.Fatal("built the first offscreen row before it was requested")
+	}
+	l.Overscan(2)
+	tt.Frame()
+	if _, ok := tt.Find("Row 21"); !ok {
+		t.Fatal("no second row beyond the viewport for keyboard navigation")
+	}
+	l.Overscan(0)
+	tt.Frame()
+	if _, ok := tt.Find("Row 20"); ok {
+		t.Fatal("kept the first offscreen row after shrinking the window")
+	}
+	checkRows(t, l)
+}
