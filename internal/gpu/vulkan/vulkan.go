@@ -134,6 +134,20 @@ type formatState struct {
 	effects map[*scene.Effect]*effectPipe
 }
 
+func (f *formatState) releaseEffects(d *device) {
+	for _, p := range f.effects {
+		for _, pipe := range p.pipes {
+			if pipe != 0 {
+				call(d.vk.destroyPipeline, d.dev, pipe, 0)
+			}
+		}
+		if p.module != 0 {
+			call(d.vk.destroyShaderModule, d.dev, p.module, 0)
+		}
+	}
+	f.effects = nil
+}
+
 // effectPipe is the module of an effect and its pipelines, made as first
 // drawn, one for each variant its batches need (effectVariant), or why it
 // has none.
@@ -821,7 +835,7 @@ func frameScissor(sc gpu.Scissor, s *scene.Scene) gpu.Scissor {
 // with, or 0 for none.
 func (r *Renderer) batchPipe(b gpu.Batch, inst []gpu.Instance) (uintptr, error) {
 	if b.Effect != nil {
-		return r.effectPipeline(b.Effect, effectVariantOf(inst[b.Start : b.Start+b.Count]))
+		return r.effectPipeline(b.Effect, effectVariantOf(inst[b.Start:b.Start+b.Count]))
 	}
 	mode := blendOver
 	switch {
@@ -1486,17 +1500,7 @@ func (r *Renderer) Release() {
 	r.destroyImage(r.empty)
 	r.empty = nil
 	for i := range r.formats {
-		for _, p := range r.formats[i].effects {
-			for _, pipe := range p.pipes {
-				if pipe != 0 {
-					call(r.d.vk.destroyPipeline, r.d.dev, pipe, 0)
-				}
-			}
-			if p.module != 0 {
-				call(r.d.vk.destroyShaderModule, r.d.dev, p.module, 0)
-			}
-		}
-		r.formats[i].effects = nil
+		r.formats[i].releaseEffects(r.d)
 	}
 	for i := range r.slots {
 		s := &r.slots[i]

@@ -423,3 +423,60 @@ func TestMemoryFallback(t *testing.T) {
 		t.Errorf("%d frames drawn in part", partial)
 	}
 }
+
+// The device exists while its first windows' pipelines are still being
+// made. A second Prepare (windowHost's first frame) must keep drawing in
+// memory, and receive its own wakeup.
+func TestPrepareWhileBuildingPipelines(t *testing.T) {
+	old := devices.current
+	devices.current = &device{}
+	busy, done, ready := prepared.busy, prepared.done, prepared.ready
+	prepared.busy, prepared.done, prepared.ready = true, false, nil
+	defer func() { devices.current = old; prepared.busy, prepared.done, prepared.ready = busy, done, ready }()
+	notified := 0
+	if Prepare(nil, func() { notified++ }) {
+		t.Fatal("would use a device before its pipelines are ready")
+	}
+	if len(prepared.ready) != 1 {
+		t.Fatalf("waiting callers = %d", len(prepared.ready))
+	}
+	prepared.ready[0]()
+	if notified != 1 {
+		t.Error("lost the first frame's wakeup")
+	}
+}
+
+// The first window owns the prepared effects. A second one must neither
+// reuse freed handles nor destroy a module still in use by the first.
+func TestPreparedEffectsChangeOwnersOnce(t *testing.T) {
+	compileTestEffects(t)
+	d, err := acquireDevice(false)
+	if errors.Is(err, ErrNoGPU) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.release()
+	e := gputest.TintEffect
+	d.prepareEffects([]*scene.Effect{e, gputest.LensEffect})
+	for _, blur := range []bool{false, true} {
+		if d.passPipes[passKey{formatB8G8R8A8Unorm, blur}] == 0 {
+			t.Errorf("missing prepared backdrop pass (blur %v)", blur)
+		}
+	}
+	prepared := d.firstWindow.effects[e]
+	if prepared == nil || prepared.pipes[0] == 0 || prepared.pipes[effectTransformed] == 0 {
+		t.Fatalf("missing prepared effect: %+v", prepared)
+	}
+	for i := 0; i < 2; i++ {
+		r, err := New(&damageSurface{t: t})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Release()
+		if got := r.formats[0].effects[e]; (got == prepared) != (i == 0) {
+			t.Fatalf("window %d: unexpected effect owner", i)
+		}
+	}
+}

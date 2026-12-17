@@ -87,10 +87,11 @@ type device struct {
 
 	// mu guards the pipelines below, made as first used, and the cache
 	// file's writes.
-	mu        sync.Mutex
-	pipelines map[pipeKey]uintptr
-	passPipes map[passKey]uintptr
-	warmer    warmer
+	mu          sync.Mutex
+	pipelines   map[pipeKey]uintptr
+	passPipes   map[passKey]uintptr
+	warmer      warmer
+	firstWindow formatState // prepared effects, until the first window takes them
 }
 
 // devices holds the device new renderers share, nil before the first and
@@ -701,6 +702,7 @@ func (d *device) destroy() {
 	d.stopWarmer()
 	if d.dev != 0 {
 		call(d.vk.deviceWaitIdle, d.dev)
+		d.firstWindow.releaseEffects(d)
 		d.cacheSaveDirty = d.cacheSaveDirty || !d.cacheLoaded
 		d.saveCache()
 		for _, p := range d.pipelines {

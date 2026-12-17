@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"maps"
 	"os"
 	"sync"
 	"syscall"
@@ -69,6 +70,9 @@ func New(p platform.DMABUFPresenter) (*Renderer, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.d.mu.Lock()
+	r.formats[0].effects, r.d.firstWindow.effects = r.d.firstWindow.effects, nil
+	r.d.mu.Unlock()
 	if out := newDMABUFOutput(r, p); out != nil {
 		r.out = out
 		return r, nil
@@ -618,12 +622,12 @@ var prepared struct {
 // do, and then the process's instance is made, there, before the device
 // is on the other goroutine (makeInstance says why).
 func Prepare(p platform.DMABUFPresenter, ready func()) bool {
-	devices.Lock()
-	made := devices.current != nil
-	devices.Unlock()
+	// acquireDevice holds devices.Lock while loading the driver. A frame
+	// checking on a preparation in progress must never wait on that lock,
+	// or start drawing just because the device itself is already available.
 	prepared.Lock()
 	defer prepared.Unlock()
-	if made || prepared.done {
+	if prepared.done {
 		return true
 	}
 	if ready != nil {
@@ -639,6 +643,18 @@ func Prepare(p platform.DMABUFPresenter, ready func()) bool {
 		}
 		go func() {
 			if d, err := acquireDevice(false); err == nil {
+				// No worker borrows a window's renderer or command buffers.
+				var effects sync.WaitGroup
+				if early := scene.EarlyEffects(); len(early) > 0 {
+					effects.Go(func() { d.prepareEffects(early) })
+				}
+				// The first frame always needs the general, blended BGRA
+				// pipeline. Compiling it can take seconds on a cold cache.
+				// A failure is retried and reported by the renderer.
+				if _, err := d.generalPipe(formatB8G8R8A8Unorm, blendOver); err != nil {
+					fmt.Fprintf(os.Stderr, "vulkan: preparing the window pipeline: %v\n", err)
+				}
+				effects.Wait()
 				d.keep()
 			}
 			prepared.Lock()
@@ -652,4 +668,57 @@ func Prepare(p platform.DMABUFPresenter, ready func()) bool {
 		}()
 	}
 	return false
+}
+
+// prepareEffects makes the usual window variants, including the one for
+// transformed layers during transitions. All other variants remain lazy.
+func (d *device) prepareEffects(effects []*scene.Effect) {
+	// Drivers can build independent pipelines concurrently. Use at
+	// most two workers alongside the general pipeline, each owning
+	// the modules it creates until all the workers have finished.
+	var group sync.WaitGroup
+	var parts [2]formatState
+	for i := range min(len(parts), len(effects)) {
+		group.Go(func() {
+			f := &parts[i]
+			f.format = formatB8G8R8A8Unorm
+			r := Renderer{d: d, cur: f}
+			for j := i; j < len(effects); j += len(parts) {
+				e := effects[j]
+				if len(e.SPIRV.Compiled) == 0 {
+					continue
+				}
+				for _, v := range []effectVariant{0, effectTransformed} {
+					if _, err := r.effectPipeline(e, v); err != nil {
+						// A hint must not leave even a working variant
+						// unusable. Let a real draw retry the failed one.
+						fmt.Fprintf(os.Stderr, "vulkan: preparing %s: %v\n", e.Name, err)
+						if p := f.effects[e]; p.module == 0 {
+							delete(f.effects, e)
+						} else {
+							p.err = nil
+						}
+						break
+					}
+				}
+			}
+		})
+	}
+	for _, e := range effects {
+		if e.Backdrop {
+			for _, blur := range []bool{false, true} {
+				if _, err := d.passPipe(formatB8G8R8A8Unorm, blur); err != nil {
+					fmt.Fprintf(os.Stderr, "vulkan: preparing the backdrop: %v\n", err)
+				}
+			}
+			break
+		}
+	}
+	group.Wait()
+	d.mu.Lock()
+	d.firstWindow.effects = make(map[*scene.Effect]*effectPipe, len(effects))
+	for i := range parts {
+		maps.Copy(d.firstWindow.effects, parts[i].effects)
+	}
+	d.mu.Unlock()
 }

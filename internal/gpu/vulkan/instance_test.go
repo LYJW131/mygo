@@ -70,6 +70,9 @@ func TestPrepareMakesTheInstanceFirst(t *testing.T) {
 	if d.instance != made {
 		t.Fatalf("the device's instance is %#x, not the one made first, %#x", d.instance, made)
 	}
+	if !d.made(pipeKey{format: formatB8G8R8A8Unorm, classes: general, cont: true, mode: blendOver}) {
+		t.Error("window would have to compile the general pipeline in its first frame")
+	}
 	d.release() // the last reference: it took over the one Prepare kept
 	devices.Lock()
 	gone := devices.current == nil
