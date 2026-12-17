@@ -16,6 +16,40 @@ import (
 	"github.com/egoist/mygo/internal/platform"
 )
 
+type fullscreenTestHandler struct{ platform.WindowHandler }
+
+func (fullscreenTestHandler) EnteredFullScreen() {}
+
+func TestFullscreenWithoutEval(t *testing.T) {
+	// A page's content security policy can forbid new Function even for
+	// an empty body. Record the attempt instead of throwing into Go.
+	g := js.Global()
+	fn := g.Get("Function")
+	eval := js.FuncOf(func(js.Value, []js.Value) any {
+		t.Error("constructed a function from a string")
+		return fn.Get("prototype")
+	})
+	defer eval.Release()
+	g.Set("Function", g.Get("Proxy").New(fn, map[string]any{"construct": eval, "apply": eval}))
+	defer g.Set("Function", fn)
+
+	var handler js.Value
+	catch := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		handler = args[0]
+		return nil
+	})
+	defer catch.Release()
+	request := js.FuncOf(func(js.Value, []js.Value) any {
+		return map[string]any{"catch": catch}
+	})
+	defer request.Release()
+	w := window{h: fullscreenTestHandler{}, el: js.ValueOf(map[string]any{"requestFullscreen": request})}
+	w.SetFullScreen(true)
+	if handler.Type() != js.TypeFunction || !handler.Invoke("denied").IsUndefined() {
+		t.Error("expected a no-op rejection handler")
+	}
+}
+
 func TestKeyOf(t *testing.T) {
 	for _, tc := range []struct {
 		key, code string
