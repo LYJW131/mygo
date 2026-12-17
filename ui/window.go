@@ -576,6 +576,11 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		e.prev.Reset(0, 0, scene.Color{})
 		h.requestFrame()
 		return false
+	case platform.SurfaceFocus, platform.SurfaceBlur:
+		// Showing the window can synchronously focus it before the
+		// surface is ready. This only changes activity and input state,
+		// so don't force layout and paint inside the focus handler.
+		return e.event(ev)
 	case platform.SurfaceHidden, platform.SurfaceShown:
 		if ev.Kind == platform.SurfaceHidden {
 			// Input that came before, as the click or key that hid the
@@ -644,8 +649,7 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 		e.frame(time.Now())
 	}
 	switch ev.Kind {
-	case platform.SurfaceHidden, platform.SurfaceShown, platform.SurfaceFocus, platform.SurfaceBlur,
-		platform.SurfaceCommandEnabled:
+	case platform.SurfaceHidden, platform.SurfaceShown, platform.SurfaceCommandEnabled:
 	default:
 		// Input, and assistive technology turning on, which reads what
 		// the window shows now: the frame after it draws, out of sight

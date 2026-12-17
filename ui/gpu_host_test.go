@@ -627,3 +627,22 @@ func TestFirstFrameShowsBeforeTheDevice(t *testing.T) {
 		t.Fatalf("composed window: %d frames in memory, %d renderers, asked %d times", cs.pixels, len(renderers), len(asked))
 	}
 }
+
+// Showing a browser window focuses its textarea synchronously, even
+// while the GPU is still preparing the first frame. Focus alone needs
+// no layout. An actual click still needs hit testing before that frame.
+func TestFocusWaitsForTheFirstFrameButInputDoesNot(t *testing.T) {
+	h, _, _ := windowGPUHost(t, func() { Box() }, func() (gpuRenderer, error) { return &testGPU{}, nil })
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceBlur})
+	if !h.e.unfocused || h.last != nil {
+		t.Errorf("blur before the first frame: unfocused=%v painted=%v", h.e.unfocused, h.last != nil)
+	}
+	h.event(platform.SurfaceEvent{Kind: platform.SurfaceFocus})
+	if h.e.unfocused || h.last != nil {
+		t.Errorf("focus before the first frame: unfocused=%v painted=%v", h.e.unfocused, h.last != nil)
+	}
+	h.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: 10, Y: 10})
+	if h.last == nil {
+		t.Error("pointer input did not lay out the view before hit testing")
+	}
+}
