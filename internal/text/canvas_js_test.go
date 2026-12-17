@@ -145,3 +145,32 @@ func TestCanvasBreakAll(t *testing.T) {
 	}
 	checkLines(t, l)
 }
+
+// Different labels sharing a prefix or a character should not have to
+// cross into JavaScript to measure it a second time. A change of font
+// or kerning, or a newly loaded face, may give it a different width.
+func TestCanvasSharedMeasurements(t *testing.T) {
+	fakeCanvas(t)
+	e := newCanvas()
+	f := e.font(Style{Size: 12})
+	large := e.font(Style{Size: 20})
+	calls := 0
+	measure := js.FuncOf(func(js.Value, []js.Value) any {
+		calls++
+		return map[string]any{"width": calls}
+	})
+	defer measure.Release()
+	e.ctx.Set("measureText", measure)
+	width := e.measure(f, "资料", false)
+	e.measure(f, "库", false)
+	if got := e.measure(f, "资料", false); got != width {
+		t.Errorf("same prefix measured twice: %g then %g", width, got)
+	}
+	if e.measure(large, "资料", false) == width || e.measure(f, "资料", true) == width {
+		t.Error("reused a width from a different font or kerning")
+	}
+	e.forgetFonts()
+	if e.measure(f, "资料", false) == width {
+		t.Error("kept a width after forgetting fonts")
+	}
+}

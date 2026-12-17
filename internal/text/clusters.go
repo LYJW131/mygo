@@ -513,9 +513,12 @@ func (e *clusterEngine) measureClusters(out []cluster, text []rune, bounds []int
 			// its own width before: kerning with the cluster before it
 			// moves it, as the browser draws the word, not the next one.
 			n := len(bounds) - 1
-			pens[n] = e.host.measure(f, string(text[start:end]), noKern)
+			pens[n] = e.host.measure(f, key.word, noKern)
 			for k := 1; k < n; k++ {
-				through := e.host.measure(f, string(text[start:bounds[k+1]]), noKern)
+				through := pens[n]
+				if k+1 < n {
+					through = e.host.measure(f, string(text[start:bounds[k+1]]), noKern)
+				}
 				alone := e.host.measure(f, string(text[bounds[k]:bounds[k+1]]), noKern)
 				pens[k] = max(through-alone, pens[k-1])
 			}
