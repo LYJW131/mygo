@@ -804,7 +804,7 @@ object HostImpl : HostCalls {
         return r
     }
 
-    override fun secretGet(c: SecretGetCall): SecretGetReply = Secrets.get(app, c)
+    override fun secretGet(c: SecretGetCall): SecretGetReply = Secrets.get(app, activity, c)
     override fun secretSet(c: SecretSetCall): SecretSetReply = Secrets.set(app, c)
     override fun secretDelete(c: SecretDeleteCall): SecretDeleteReply = Secrets.delete(app, c)
 
@@ -1161,6 +1161,10 @@ object HostImpl : HostCalls {
         }
         v.performHapticFeedback(k)
     }
+
+    // Launchers draw a badge from the app's notifications, and Android has no
+    // call that sets a count: the badge leaves with the notifications.
+    override fun setAppBadge(c: SetAppBadgeCall) {}
 
     // Native UI.
 

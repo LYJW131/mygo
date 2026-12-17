@@ -104,10 +104,12 @@ var calls = []msg{
 	{name: "SetClipboardText", args: []field{f("Text", "string")}},
 	{name: "OpenURL", doc: "opens a URL in the app the system has for it", wait: true, args: []field{f("URL", "string")}, reply: []field{f("OK", "bool")}},
 
-	{name: "SecretGet", wait: true, args: []field{f("Service", "string"), f("Account", "string")},
-		reply: []field{f("Value", "bytes"), f("Found", "bool"), f("Error", "string")}},
-	{name: "SecretSet", wait: true, args: []field{f("Service", "string"), f("Account", "string"), f("Value", "bytes")},
-		reply: []field{f("Error", "string")}},
+	{name: "SecretGet", doc: "the secret, or Pending when reading it asks the user (Prompt the reason): SecretResult answers Req then; Code: 1 canceled, 2 invalidated, 3 unsupported",
+		wait: true, args: []field{f("Service", "string"), f("Account", "string"), f("Req", "int"), f("Prompt", "string")},
+		reply: []field{f("Value", "bytes"), f("Found", "bool"), f("Error", "string"), f("Code", "int"), f("Pending", "bool")}},
+	{name: "SecretSet", doc: "Presence: 0 none, 1 the user (biometry or passcode), 2 biometry as enrolled; Code as SecretGet's; Pending when the host stores it off its UI thread: SecretResult answers Req then",
+		wait: true, args: []field{f("Service", "string"), f("Account", "string"), f("Value", "bytes"), f("ThisDeviceOnly", "bool"), f("Presence", "int"), f("Req", "int")},
+		reply: []field{f("Error", "string"), f("Code", "int"), f("Pending", "bool")}},
 	{name: "SecretDelete", wait: true, args: []field{f("Service", "string"), f("Account", "string")},
 		reply: []field{f("Error", "string")}},
 
@@ -202,6 +204,7 @@ var calls = []msg{
 	{name: "ReleasePictureInPicture", doc: "stops and forgets Player's picture in picture; Go waits for it before it releases Player, which an earlier PictureInPicture still in the queue takes", wait: true, args: []field{f("Player", "int")}},
 	{name: "TogglePictureInPicture", doc: "moves Player's video into or out of picture in picture", args: []field{f("Player", "int")}},
 	{name: "PictureInPictureRestored", doc: "the app shows Player's video again: the system may finish restoring it", args: []field{f("Player", "int")}},
+	{name: "SetAppBadge", doc: "the count on the app's icon (iOS) or launcher (Android); zero clears it. Not shown unless the person allows badges", args: []field{f("Count", "int")}},
 }
 
 // events go from the host to Go.
@@ -259,6 +262,8 @@ var events = []msg{
 	{name: "MessageBoxResult", args: []field{f("Req", "int"), f("Response", "int")}},
 	{name: "FilesResult", args: []field{f("Req", "int"), f("Paths", "strings"), f("Error", "string")}},
 	{name: "NotifyDone", args: []field{f("Req", "int"), f("Error", "string")}},
+	{name: "SecretResult", doc: "the answer to a SecretGet or SecretSet that was Pending, on any thread",
+		args: []field{f("Req", "int"), f("Value", "bytes"), f("Found", "bool"), f("Error", "string"), f("Code", "int")}},
 	{name: "NotificationClicked", args: []field{f("NotificationID", "string")}},
 
 	// Native UI.
