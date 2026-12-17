@@ -284,6 +284,23 @@ func New() (*Renderer, error) {
 	return r, nil
 }
 
+func headers(es, dual bool) (string, string) {
+	header := "#version 330 core\n#define DUAL\n"
+	headerPlain := "#version 330 core\n"
+	if es {
+		headerPlain = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+		header = "#version 300 es\n"
+		if dual {
+			header += "#extension GL_EXT_blend_func_extended : require\n#define DUAL\n"
+		}
+		header += "precision highp float;\nprecision highp int;\n"
+	}
+	if runtime.GOOS == "js" {
+		header += "#define WEBGL\n"
+	}
+	return header, headerPlain
+}
+
 // init creates the program, buffers and textures in the current context.
 func (r *Renderer) init() error {
 	if !hasContext() {
@@ -301,37 +318,18 @@ func (r *Renderer) init() error {
 	r.maxSize = int(size)
 	r.dual = !r.es || hasExtension("GL_EXT_blend_func_extended")
 	r.software = softwareRenderer(rendererString())
-	header := "#version 330 core\n#define DUAL\n"
-	headerPlain := "#version 330 core\n"
-	if r.es {
-		headerPlain = "#version 300 es\nprecision highp float;\nprecision highp int;\n"
-		header = "#version 300 es\n"
-		if r.dual {
-			header += "#extension GL_EXT_blend_func_extended : require\n#define DUAL\n"
-		}
-		header += "precision highp float;\nprecision highp int;\n"
-	}
+	header, headerPlain := headers(r.es, r.dual)
 	r.header, r.headerPlain = header, headerPlain
-	vs, err := compile(glVertexShader, header+"#define VERTEX\n"+shaderSource)
+	var err error
+	r.program, err = link(header+"#define VERTEX\n"+shaderSource, header+"#define FRAGMENT\n"+shaderSource)
 	if err != nil {
 		return err
-	}
-	defer glDeleteShader(vs)
-	fs, err := compile(glFragmentShader, header+"#define FRAGMENT\n"+shaderSource)
-	if err != nil {
-		return err
-	}
-	defer glDeleteShader(fs)
-	r.program = glCreateProgram()
-	glAttachShader(r.program, vs)
-	glAttachShader(r.program, fs)
-	glLinkProgram(r.program)
-	var ok int32
-	if glGetProgramiv(r.program, glLinkStatus, &ok); ok == 0 {
-		return fmt.Errorf("gl: cannot link the shader: %s", programLog(r.program))
 	}
 	glUseProgram(r.program)
 	r.uSize = glGetUniformLocation(r.program, "uSize")
+	if runtime.GOOS == "js" {
+		glUniform1i(glGetUniformLocation(r.program, "uSampleSide"), 4)
+	}
 	glUniform1i(glGetUniformLocation(r.program, "uMask"), 0)
 	glUniform1i(glGetUniformLocation(r.program, "uColor"), 1)
 	glUniform1i(glGetUniformLocation(r.program, "uImage"), 2)
@@ -387,6 +385,9 @@ func (r *Renderer) effectProgram(e *scene.Effect) *effectProgram {
 	}
 	glUseProgram(p.program)
 	p.uSize = glGetUniformLocation(p.program, "uSize")
+	if runtime.GOOS == "js" {
+		glUniform1i(glGetUniformLocation(p.program, "uSampleSide"), 4)
+	}
 	glUniform1i(glGetUniformLocation(p.program, "uMask"), 0)
 	glUniform1i(glGetUniformLocation(p.program, "uBackdrop"), 3)
 	glUniform1i(glGetUniformLocation(p.program, "uClipMask"), 4)
@@ -458,8 +459,17 @@ func startLink(vertex, fragment string) uint32 {
 	return program
 }
 
+// takePrepared, set on WebGL, takes ownership of a program submitted
+// before the first draw. Each fragment has exactly one vertex shader.
+var takePrepared func(string) uint32
+
 // link compiles a vertex and a fragment shader and links them.
 func link(vertex, fragment string) (uint32, error) {
+	if takePrepared != nil {
+		if p := takePrepared(fragment); p != 0 {
+			return linked(p)
+		}
+	}
 	vs, err := compile(glVertexShader, vertex)
 	if err != nil {
 		return 0, err
@@ -491,26 +501,11 @@ func linked(program uint32) (uint32, error) {
 // passLink compiles and links the program of a pass computing backdrops,
 // the part of the shader defining name.
 func passLink(header, name string) (passProgram, error) {
-	vs, err := compile(glVertexShader, header+"#define PASS_VERTEX\n"+shaderSource)
+	program, err := link(header+"#define PASS_VERTEX\n"+shaderSource, header+"#define "+name+"\n"+shaderSource)
 	if err != nil {
-		return passProgram{}, err
+		return passProgram{}, fmt.Errorf("gl: %s pass: %w", name, err)
 	}
-	defer glDeleteShader(vs)
-	fs, err := compile(glFragmentShader, header+"#define "+name+"\n"+shaderSource)
-	if err != nil {
-		return passProgram{}, err
-	}
-	defer glDeleteShader(fs)
-	p := passProgram{program: glCreateProgram()}
-	glAttachShader(p.program, vs)
-	glAttachShader(p.program, fs)
-	glLinkProgram(p.program)
-	var ok int32
-	if glGetProgramiv(p.program, glLinkStatus, &ok); ok == 0 {
-		err := fmt.Errorf("gl: cannot link the %s pass: %s", name, programLog(p.program))
-		glDeleteProgram(p.program)
-		return passProgram{}, err
-	}
+	p := passProgram{program: program}
 	glUseProgram(p.program)
 	glUniform1i(glGetUniformLocation(p.program, "uSrc"), 0)
 	p.origin = glGetUniformLocation(p.program, "uOrigin")
@@ -883,7 +878,10 @@ func (r *Renderer) classProgramFor(cl uint32) *classProgram {
 	}
 	p := &classProgram{dual: r.dual && cl&(1<<gpu.ClassSubpixel) != 0}
 	r.classes[cl] = p
-	if runtime.GOOS == "js" && !hasExtension("GL_KHR_parallel_shader_compile") {
+	// A mixed batch can generate a new permutation on every scroll.
+	// Even a parallel link can stall the browser's compositor, so only
+	// specialize the individual classes, which recur across screens.
+	if runtime.GOOS == "js" && (cl&(cl-1) != 0 || !hasExtension("GL_KHR_parallel_shader_compile")) {
 		return p
 	}
 	header := r.headerPlain

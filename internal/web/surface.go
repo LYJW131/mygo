@@ -87,6 +87,7 @@ func newSurface(w *window) (*surface, error) {
 		s.ctx2d = s.canvas.Call("getContext", "2d")
 	} else {
 		s.gl = ctx
+		ctx.Prepare()
 	}
 	s.frame = js.FuncOf(func(js.Value, []js.Value) any {
 		w.b.sync(s.drawFrame)
@@ -179,6 +180,7 @@ func (s *surface) listen() {
 		s.on(c, "webglcontextlost", false, func(e js.Value) { e.Call("preventDefault") })
 		s.on(c, "webglcontextrestored", true, func(js.Value) {
 			s.gl.Renew()
+			s.gl.Prepare()
 			s.presenter = gl.Presenter{}
 			s.send(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
 		})
@@ -849,14 +851,22 @@ func (s *surface) drawFrame() {
 	if s.closed || !s.w.visible {
 		return
 	}
+	if s.gl != nil {
+		s.gl.MakeCurrent()
+		if !s.gl.Ready() {
+			// A lost context cannot complete a link. Its restored
+			// event starts a new preparation and requests a frame.
+			if !s.gl.Lost() {
+				s.RequestFrame()
+			}
+			return
+		}
+	}
 	s.measure()
 	pw, ph := s.pixels()
 	if s.canvas.Get("width").Int() != pw || s.canvas.Get("height").Int() != ph {
 		s.canvas.Set("width", pw)
 		s.canvas.Set("height", ph)
-	}
-	if s.gl != nil {
-		s.gl.MakeCurrent()
 	}
 	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
 }
@@ -1090,6 +1100,9 @@ func (s *surface) NewWebView(*platform.WindowOptions, platform.WindowHandler) (p
 
 func (s *surface) close() {
 	s.closed = true
+	if s.gl != nil {
+		s.gl.DiscardPrepared()
+	}
 	if s.pending {
 		js.Global().Call("cancelAnimationFrame", s.request)
 	}

@@ -211,6 +211,15 @@ vec2 localOf(Frame f, vec2 s) {
 	vec3 q = f.c0 * s.x + f.c1 * s.y + f.c2;
 	return q.xy / q.z;
 }
+// Drivers may unroll both loops at each call site. WebGL's general
+// and effect programs keep the same 4x4 grid as a uniform: it takes
+// noticeably less time to link them before the first frame.
+#if defined(WEBGL) && (defined(FRAGMENT) || defined(EFFECT))
+uniform int uSampleSide;
+#else
+const int uSampleSide = 4;
+#endif
+
 // perspectiveCoverage is localCoverage in perspective: each sample where
 // the CPU renderer takes it.
 float perspectiveCoverage(vec4 rect, vec4 radii, Frame fr) {
@@ -223,8 +232,8 @@ float perspectiveCoverage(vec4 rect, vec4 radii, Frame fr) {
 	if (d > reach)
 		return 0.0;
 	float n = 0.0;
-	for (int y = 0; y < 4; y++)
-		for (int x = 0; x < 4; x++) {
+	for (int y = 0; y < uSampleSide; y++)
+		for (int x = 0; x < uSampleSide; x++) {
 			vec2 q = localOf(fr, fr.s + vec2((float(x) + 0.5) / 4.0 - 0.5, (float(y) + 0.5) / 4.0 - 0.5));
 			n += sdRoundRect(q, rect, radii) <= 0.0 ? 1.0 : 0.0;
 		}
@@ -243,8 +252,8 @@ float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
 	if (d > reach)
 		return 0.0;
 	float n = 0.0;
-	for (int y = 0; y < 4; y++)
-		for (int x = 0; x < 4; x++) {
+	for (int y = 0; y < uSampleSide; y++)
+		for (int x = 0; x < uSampleSide; x++) {
 			vec2 q = p + dx * ((float(x) + 0.5) / 4.0 - 0.5) + dy * ((float(y) + 0.5) / 4.0 - 0.5);
 			n += sdRoundRect(q, rect, radii) <= 0.0 ? 1.0 : 0.0;
 		}

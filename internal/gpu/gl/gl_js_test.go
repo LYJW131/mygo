@@ -146,7 +146,7 @@ func withoutSubpixelGlyphs(s *scene.Scene) {
 
 // A failed fill specialization silently falls back to the general shader,
 // so rendering the right pixels alone does not catch a broken program.
-func TestWebGLFillPrograms(t *testing.T) {
+func TestWebGLFillProgram(t *testing.T) {
 	c, _ := canvas(t, 32, 32)
 	if !c.parallel {
 		t.Skip("no parallel compile")
@@ -156,13 +156,17 @@ func TestWebGLFillPrograms(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Release()
-	for _, mask := range []uint32{1 << gpu.ClassFill, 1<<gpu.ClassFill | 1<<gpu.ClassGlyph} {
-		p := r.classProgramFor(mask)
-		awaitProgram(t, p.pending)
-		r.finishClasses()
-		if p := r.classProgramFor(mask); p.program == 0 {
-			t.Errorf("could not link WebGL fill program %#x", mask)
-		}
+	const mask = 1 << gpu.ClassFill
+	p := r.classProgramFor(mask)
+	awaitProgram(t, p.pending)
+	r.finishClasses()
+	if p.program == 0 {
+		t.Error("could not link the WebGL fill program")
+	}
+	// A mixed batch can appear just as the window starts scrolling.
+	// Do not queue a permutation for every such combination.
+	if mixed := r.classProgramFor(mask | 1<<gpu.ClassGlyph); mixed.pending != 0 || mixed.program != 0 {
+		t.Error("linked a one-off WebGL class combination")
 	}
 }
 
@@ -178,7 +182,7 @@ func TestWebGLDoesNotWaitForNewClasses(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer r.Release()
-	p := r.classProgramFor(1<<gpu.ClassFill | 1<<gpu.ClassImage)
+	p := r.classProgramFor(1 << gpu.ClassImage)
 	if p.program != 0 || p.pending == 0 {
 		t.Error("first use synchronously linked a new specialization")
 	}
@@ -202,5 +206,44 @@ func awaitProgram(t *testing.T, program uint32) {
 		}
 		js.Global().Call("requestAnimationFrame", frame)
 		<-tick
+	}
+}
+
+func TestWebGLPreparedPrograms(t *testing.T) {
+	c, _ := canvas(t, 32, 32)
+	if !c.parallel {
+		t.Skip("no parallel compile")
+	}
+	e := &scene.Effect{Name: "tint", GLSL: "vec4 effect(vec2 p, Effect e) { return e.p0; }"}
+	scene.PrecompileEffect(e)
+	c.Prepare()
+	defer c.DiscardPrepared()
+	header, plain := headers(true, c.dual)
+	main := c.prepared[header+"#define FRAGMENT\n"+shaderSource]
+	tint := c.prepared[header+EffectSource(e.GLSL)]
+	for _, p := range c.waiting {
+		awaitProgram(t, p)
+	}
+	if !c.Ready() {
+		t.Fatal("completed links did not make the context ready")
+	}
+	r, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Release()
+	if main == 0 || r.program != main {
+		t.Error("linked the window program again")
+	}
+	if tint == 0 || r.effectProgram(e).program != tint {
+		t.Error("linked the effect again")
+	}
+	opaque := c.prepared[plain+"#define OPAQUE_FRAGMENT\n"+classSource]
+	if opaque == 0 || object(opaque).IsNull() {
+		t.Fatal("lost an unclaimed program")
+	}
+	c.DiscardPrepared()
+	if !object(opaque).IsNull() || object(main).IsNull() || object(tint).IsNull() {
+		t.Error("discarding unused programs did not respect renderer ownership")
 	}
 }

@@ -18,8 +18,12 @@ import (
 type Context struct {
 	v  js.Value
 	id uintptr
-	// dual tells that the context has WEBGL_blend_func_extended, enabled.
+	// dual enables WEBGL_blend_func_extended, parallel enables
+	// KHR_parallel_shader_compile. Prepared programs belong to this
+	// context until a renderer claims them, or the surface closes.
 	dual, parallel bool
+	prepared       map[string]uint32
+	waiting        []uint32
 	// The pixel store's unpacking, which uploads read Go's pixels by.
 	unpackAlign, unpackRow int32
 	// scratch is a Uint8Array that Go's bytes are copied into for WebGL
@@ -68,6 +72,11 @@ func NewContext(canvas js.Value) (*Context, error) {
 // was lost: renderers then make their objects again, the old ones gone
 // with the context.
 func (c *Context) Renew() {
+	for _, p := range c.prepared {
+		delete(objects, p)
+	}
+	c.prepared = nil
+	c.waiting = nil
 	lastID++
 	c.id = lastID
 	c.parallel = !c.v.Call("getExtension", "KHR_parallel_shader_compile").IsNull()
