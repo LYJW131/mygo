@@ -174,3 +174,26 @@ func TestCanvasSharedMeasurements(t *testing.T) {
 		t.Error("kept a width after forgetting fonts")
 	}
 }
+
+// An enlarged glyph grows the scratch canvas. Resizing resets the canvas
+// state, including fontKerning. Measuring the next word must use the same
+// kerning policy as the cached prefixes it will be combined with.
+func TestCanvasKerningAfterResize(t *testing.T) {
+	if js.Global().Get("document").IsUndefined() {
+		t.Skip("requires the browser's 2D canvas")
+	}
+	e := newCanvas()
+	if e.ctx.Get("fontKerning").IsUndefined() {
+		t.Skip("browser has no fontKerning")
+	}
+	f := e.font(Style{Size: 24})
+	e.measure(f, "VA", true)
+	e.glyph(f, e.glyphID("W", textRun{}), 8, 0, 0, false)
+	if e.w <= 64 && e.h <= 64 {
+		t.Fatal("glyph did not grow the canvas")
+	}
+	e.measure(f, "TA", true)
+	if got := e.ctx.Get("fontKerning").String(); got != "none" {
+		t.Fatalf("next measurement after resize used %q kerning", got)
+	}
+}

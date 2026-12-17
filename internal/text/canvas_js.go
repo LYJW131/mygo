@@ -228,6 +228,9 @@ func (e *canvasEngine) glyph(f *Font, id uint32, scale, dx float32, shade Shade,
 		// A canvas resized forgets its state.
 		e.current = ""
 		e.setFont(f.data.(*canvasFont).css)
+		if e.kerning != "" {
+			e.ctx.Set("fontKerning", e.kerning)
+		}
 		e.ctx.Set("textBaseline", "alphabetic")
 		e.ctx.Set("textAlign", "left")
 		e.fill = ""
