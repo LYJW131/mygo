@@ -8,6 +8,7 @@ import (
 	"syscall/js"
 	"testing"
 
+	"github.com/egoist/mygo/internal/gpu"
 	"github.com/egoist/mygo/internal/gpu/gputest"
 	"github.com/egoist/mygo/internal/raster"
 	"github.com/egoist/mygo/internal/scene"
@@ -141,4 +142,20 @@ func withoutSubpixelGlyphs(s *scene.Scene) {
 		ops = append(ops, op)
 	}
 	s.Ops = ops
+}
+
+// A failed fill specialization silently falls back to the general shader,
+// so rendering the right pixels alone does not catch a broken program.
+func TestWebGLFillPrograms(t *testing.T) {
+	canvas(t, 32, 32)
+	r, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Release()
+	for _, mask := range []uint32{1 << gpu.ClassFill, 1<<gpu.ClassFill | 1<<gpu.ClassGlyph} {
+		if p := r.classProgramFor(mask); p.program == 0 {
+			t.Errorf("could not link WebGL fill program %#x", mask)
+		}
+	}
 }
