@@ -249,52 +249,17 @@ float contValue(vec2 p, vec4 rect, ContCorner c[4], out bool curved) {
 	return value;
 }
 
-// contCoverage is rectCoverage with continuous corners of radii r: away
-// from their curves, the area of the pixel inside the rectangle; near
-// them, the value over the sum of its derivatives, as Core Animation
-// antialiases.
-float contCoverage(vec2 p, vec4 rect, vec4 r) {
-	ContCorner c[4] = ContCorner[4](contCorner(r.x, r.y, r.w, rect.z, rect.w), contCorner(r.y, r.x, r.z, rect.z, rect.w),
-									contCorner(r.z, r.w, r.y, rect.z, rect.w), contCorner(r.w, r.z, r.x, rect.z, rect.w));
-	bool curved, ignored;
-	float d = contValue(p, rect, c, curved);
-	if (!curved) {
-		return areaCoverage(p, rect);
-	}
-	if (abs(d) > 2.0) {
-		return d < 0.0 ? 1.0 : 0.0;
-	}
-	const float h = 1.0 / 16.0;
-	float dx = contValue(p + vec2(h, 0.0), rect, c, ignored);
-	float dy = contValue(p + vec2(0.0, h), rect, c, ignored);
-	return clamp(0.5 - d * h / max(abs(dx - d) + abs(dy - d), 1e-6), 0.0, 1.0);
-}
-
 // rectCoverage returns how much of the pixel at p a rounded rectangle
 // covers: by the distance to its edge near rounded corners, and exactly,
-// the area of the pixel inside it, near square ones. Negative radii are
-// continuous corners.
+// the area of the pixel inside it, near square ones.
+// Continuous corners are handled in localCoverage.
 float rectCoverage(vec2 p, vec4 rect, vec4 radii) {
-	if (kContinuous && any(lessThan(radii, vec4(0.0)))) {
-		return contCoverage(p, rect, -radii);
-	}
 	vec2 q = p - rect.xy - rect.zw * 0.5;
 	float r = q.x < 0.0 ? (q.y < 0.0 ? radii.x : radii.w) : (q.y < 0.0 ? radii.y : radii.z);
 	if (r > 0.0) {
 		return coverage(sdRoundRect(p, rect, radii));
 	}
 	return areaCoverage(p, rect);
-}
-
-// Coverage is integrated in device space, matching the CPU compositor.
-float localValue(vec2 p, vec4 rect, vec4 r) {
-	if (!kContinuous || !any(lessThan(r, vec4(0.0))))
-		return sdRoundRect(p, rect, r);
-	r = abs(r);
-	ContCorner c[4] = ContCorner[4](contCorner(r.x, r.y, r.w, rect.z, rect.w), contCorner(r.y, r.x, r.z, rect.z, rect.w),
-									contCorner(r.z, r.w, r.y, rect.z, rect.w), contCorner(r.w, r.z, r.x, rect.z, rect.w));
-	bool curved;
-	return contValue(p, rect, c, curved);
 }
 
 // Frame is where a fragment is in the frame, s, and, when its instance's
@@ -332,30 +297,53 @@ vec2 localOf(Frame f, vec2 s) {
 // fragment's quad (vP), the shape covers: under a transform (affine), by
 // sixteen samples near its edge.
 float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
-	if (!kTransformed || affine < 0.5)
+	bool transformed = kTransformed && affine >= 0.5;
+	bool continuous = kContinuous && any(lessThan(radii, vec4(0.0)));
+	if (!transformed && !continuous)
 		return rectCoverage(p, rect, radii);
-	// Both paths measure the same grid in device space. Keep one copy
-	// of the corner solver for it, also for projective transforms.
+	ContCorner c[4];
+	if (continuous) {
+		vec4 r = transformed ? abs(radii) : -radii;
+		c = ContCorner[4](contCorner(r.x, r.y, r.w, rect.z, rect.w), contCorner(r.y, r.x, r.z, rect.z, rect.w),
+						contCorner(r.z, r.w, r.y, rect.z, rect.w), contCorner(r.w, r.z, r.x, rect.z, rect.w));
+	}
 	vec2 a = (gDx + gDy) * 0.5, b = (gDx - gDy) * 0.5;
-	if (fr.persp) {
+	if (transformed && fr.persp) {
 		p = localOf(fr, fr.s);
 		a = localOf(fr, fr.s + vec2(0.5, 0.5)) - p;
 		b = localOf(fr, fr.s + vec2(0.5, -0.5)) - p;
 	}
 	float reach = max(abs(a.x) + abs(a.y), abs(b.x) + abs(b.y)) * 2.0;
-	float d = localValue(p, rect, radii);
-	if (d < -reach)
-		return 1.0;
-	if (d > reach)
-		return 0.0;
-	float n = 0.0;
-	for (int y = 0; y < 4; y++)
-		for (int x = 0; x < 4; x++) {
-			vec2 o = (vec2(x, y) + 0.5) / 4.0 - 0.5;
-			vec2 q = fr.persp ? localOf(fr, fr.s + o) : p + gDx * o.x + gDy * o.y;
-			n += localValue(q, rect, radii) <= 0.0 ? 1.0 : 0.0;
+	const float h = 1.0 / 16.0;
+	float base = 0.0, delta = 0.0, n = 0.0;
+	// The first sample tests the center. At the edge, take two more
+	// samples for continuous corner derivatives, or integrate over the
+	// same 4 × 4 device-space grid for affine and projective transforms.
+	for (int k = -1; k < (transformed ? 16 : 2); k++) {
+		vec2 q = p;
+		if (k >= 0) {
+			if (transformed) {
+				vec2 o = (vec2(k % 4, k / 4) + 0.5) / 4.0 - 0.5;
+				q = fr.persp ? localOf(fr, fr.s + o) : p + gDx * o.x + gDy * o.y;
+			} else {
+				q += k == 0 ? vec2(h, 0.0) : vec2(0.0, h);
+			}
 		}
-	return n / 16.0;
+		bool curved = false;
+		float d = continuous ? contValue(q, rect, c, curved) : sdRoundRect(q, rect, radii);
+		if (k < 0) {
+			if (!transformed && !curved)
+				return areaCoverage(p, rect);
+			if (abs(d) > (transformed ? reach : 2.0))
+				return d < 0.0 ? 1.0 : 0.0;
+			base = d;
+		} else if (transformed) {
+			n += d <= 0.0 ? 1.0 : 0.0;
+		} else {
+			delta += abs(d - base);
+		}
+	}
+	return transformed ? n / 16.0 : clamp(0.5 - base * h / max(delta, 1e-6), 0.0, 1.0);
 }
 float clipCoverage(Inst i) {
 	if (i.transform1.w > 2.5)
@@ -363,7 +351,7 @@ float clipCoverage(Inst i) {
 	Frame fr = frameOf(i);
 	vec2 world = fr.s;
 	if (i.transform1.w < 0.5)
-		return rectCoverage(world, i.clip, i.clipRadii);
+		return localCoverage(world, i.clip, i.clipRadii, 0.0, fr);
 	if (i.transform1.w > 1.5)
 		return localCoverage(gP, i.clip, vec4(0.0), i.transform0.w, fr) *
 			   textureLod(uClipMask, (world - i.clipRadii.xy) / i.clipRadii.zw, 0.0).a;
