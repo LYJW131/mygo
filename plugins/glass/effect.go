@@ -7,6 +7,10 @@ import (
 	"github.com/egoist/mygo/internal/scene"
 )
 
+func init() {
+	scene.PrecompileEffect(Effect)
+}
+
 // The shaders of the glass and of the blur, one for each renderer, which
 // go generate compiles ahead of time where it can (shaders_darwin.go,
 // shaders_windows.go, shaders_linux.go). Vulkan's GLSL is OpenGL's: the

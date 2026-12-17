@@ -230,6 +230,12 @@ func MustCompile(src string) *Shader {
 	return s
 }
 
+// Prepare hints that the first window will use this shader. Call it
+// before opening the window, for the few effects it will use right away.
+// On WebGL and Linux, the driver can then start building their programs
+// ahead of the first draw. Other renderers ignore the hint.
+func (s *Shader) Prepare() { scene.PrecompileEffect(s.fx) }
+
 // Options are what a shader draws with.
 type Options struct {
 	// Uniforms are the values of the shader's uniform variables, by name:
