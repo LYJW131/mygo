@@ -204,10 +204,10 @@ func (a *Atlas) Grow() bool {
 	return true
 }
 
-// Repack frees the atlas and allocates rects, lasting rectangles of it,
-// again, tallest first, moving their pixels along. It returns where each
-// went, or false, changing nothing, when they do not fit.
-func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
+// Repack allocates the lasting rectangles again, tallest first, in an
+// atlas of w by h, moving their pixels along. It returns where each went,
+// or false, changing nothing, when they do not fit.
+func (a *Atlas) Repack(rects []image.Rectangle, w, h int) ([]image.Point, bool) {
 	order := make([]int, len(rects))
 	for i := range order {
 		order[i] = i
@@ -215,7 +215,7 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 	slices.SortFunc(order, func(i, j int) int {
 		return cmp.Or(cmp.Compare(rects[j].Dy(), rects[i].Dy()), cmp.Compare(rects[j].Dx(), rects[i].Dx()))
 	})
-	plan := Atlas{W: a.W, H: a.H, top: a.H}
+	plan := Atlas{W: w, H: h, top: h}
 	pos := make([]image.Point, len(rects))
 	for _, i := range order {
 		x, y, ok := plan.Alloc(rects[i].Dx(), rects[i].Dy())
@@ -224,22 +224,44 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 		}
 		pos[i] = image.Pt(x, y)
 	}
-	saved := make([][]byte, len(rects))
+	// When growing, move the live pixels straight into the new texture.
+	// Only an in-place repack needs a temporary copy of the rectangles.
+	src := a.Pix
+	inPlace := w == a.W && h == a.H
+	if inPlace {
+		n := 0
+		for _, r := range rects {
+			n += r.Dx() * r.Dy()
+		}
+		src = make([]byte, n*a.BPP)
+		out := src
+		for _, r := range rects {
+			row := r.Dx() * a.BPP
+			for y := r.Min.Y; y < r.Max.Y; y++ {
+				copy(out[:row], a.Pix[(y*a.W+r.Min.X)*a.BPP:])
+				out = out[row:]
+			}
+		}
+		clear(a.Pix)
+	} else {
+		a.Pix = make([]byte, w*h*a.BPP)
+	}
 	for i, r := range rects {
 		row := r.Dx() * a.BPP
-		b := make([]byte, row*r.Dy())
-		for j := 0; j < r.Dy(); j++ {
-			copy(b[j*row:][:row], a.Pix[((r.Min.Y+j)*a.W+r.Min.X)*a.BPP:][:row])
+		stride, from := a.W*a.BPP, (r.Min.Y*a.W+r.Min.X)*a.BPP
+		if inPlace {
+			stride, from = row, 0
 		}
-		saved[i] = b
-	}
-	clear(a.Pix)
-	for i, r := range rects {
-		row := r.Dx() * a.BPP
-		for j := 0; j < r.Dy(); j++ {
-			copy(a.Pix[((pos[i].Y+j)*a.W+pos[i].X)*a.BPP:][:row], saved[i][j*row:][:row])
+		for j := range r.Dy() {
+			to := ((pos[i].Y+j)*w + pos[i].X) * a.BPP
+			copy(a.Pix[to:][:row], src[from:][:row])
+			from += stride
+		}
+		if inPlace {
+			src = src[from:]
 		}
 	}
+	a.W, a.H = w, h
 	a.shelves, a.bottom = plan.shelves, plan.bottom
 	a.ResetTransient()
 	a.changedAll(true)

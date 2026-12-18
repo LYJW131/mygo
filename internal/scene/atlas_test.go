@@ -1,7 +1,9 @@
 package scene
 
 import (
+	"bytes"
 	"image"
+	"slices"
 	"testing"
 )
 
@@ -105,12 +107,12 @@ func TestAtlasRepackAndGrow(t *testing.T) {
 		}
 	}
 	gen, placement := a.Generation(), a.Placement()
-	pos, ok := a.Repack(kept)
+	pos, ok := a.Repack(kept, a.W, a.H)
 	if !ok || a.Generation() == gen || a.Placement() == placement {
 		t.Fatalf("Repack: %v, generation %d", ok, a.Generation())
 	}
 	check("repacked", pos)
-	if _, ok := a.Repack([]image.Rectangle{image.Rect(0, 0, 40, 4)}); ok {
+	if _, ok := a.Repack([]image.Rectangle{image.Rect(0, 0, 40, 4)}, a.W, a.H); ok {
 		t.Error("Repack placed a rectangle wider than the atlas")
 	}
 	check("after a failed repack", pos)
@@ -155,4 +157,50 @@ func TestAtlasSwitchSource(t *testing.T) {
 	a.Reset()
 	b.Reset()
 	check()
+}
+
+// Moving the retained glyphs straight to their new positions must give the
+// same pixels, including padding and discarded glyphs, as growing first.
+func TestRepackLargerAtlas(t *testing.T) {
+	t.Parallel()
+	for _, bpp := range []int{1, 4} {
+		a := NewAtlas(bpp, 64, 32)
+		b := NewAtlas(bpp, 64, 32)
+		var kept []image.Rectangle
+		for i := range 9 {
+			w, h := i+4, 9-i/2
+			x, y, ok := a.Alloc(w, h)
+			if !ok {
+				t.Fatal("unexpectedly full")
+			}
+			b.Alloc(w, h)
+			pix := make([]byte, w*h*bpp)
+			for j := range pix {
+				pix[j] = byte(17*i + j)
+			}
+			a.Put(x, y, w, h, pix, w*bpp)
+			b.Put(x, y, w, h, pix, w*bpp)
+			if i%3 != 1 {
+				kept = append(kept, image.Rect(x, y, x+w, y+h))
+			}
+		}
+		gen, placement := a.Generation(), a.Placement()
+		b.Grow()
+		b.Grow()
+		old, ok := b.Repack(kept, b.W, b.H)
+		if !ok {
+			t.Fatal("could not repack reference")
+		}
+		next, ok := a.Repack(kept, b.W, b.H)
+		if !ok || a.W != b.W || a.H != b.H || !slices.Equal(next, old) || !bytes.Equal(a.Pix, b.Pix) {
+			t.Errorf("different repack with %d bytes per pixel", bpp)
+		}
+		if a.Generation() == gen || a.Placement() == placement {
+			t.Error("old atlas still valid after repack")
+		}
+		x, y, ok := a.AllocTransient(160, 64)
+		if !ok || x+160 > a.W || y+64 > a.H {
+			t.Error("lost new transient room")
+		}
+	}
 }
