@@ -236,6 +236,11 @@ func MustCompile(src string) *Shader {
 // ahead of the first draw. Other renderers ignore the hint.
 func (s *Shader) Prepare() { scene.PrecompileEffect(s.fx) }
 
+// PrepareGlyphs is like Prepare for a shader used with Fill on text.
+// On Linux it prepares the glyph pipelines in place of the ordinary
+// ones, even if Prepare was also called. It does not restrict drawing.
+func (s *Shader) PrepareGlyphs() { scene.PrecompileGlyphEffect(s.fx) }
+
 // Options are what a shader draws with.
 type Options struct {
 	// Uniforms are the values of the shader's uniform variables, by name:

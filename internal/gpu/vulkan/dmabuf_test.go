@@ -459,14 +459,20 @@ func TestPreparedEffectsChangeOwnersOnce(t *testing.T) {
 	}
 	defer d.release()
 	e := gputest.TintEffect
-	effects := []*scene.Effect{e, gputest.LensEffect, {}}
-	for range 6 {
+	effects := []scene.EarlyEffect{{Effect: e}, {Effect: gputest.LensEffect}, {Effect: &scene.Effect{}}}
+	for i := range 6 {
 		extra := *e
-		effects = append(effects, &extra)
+		effects = append(effects, scene.EarlyEffect{Effect: &extra, Glyphs: i == 0})
 	}
 	d.prepareEffects(effects)
 	for _, fx := range effects {
-		p := d.firstWindow.effects[fx]
+		p := d.firstWindow.effects[fx.Effect]
+		if fx.Glyphs {
+			if p == nil || p.pipes[effectGlyph] == 0 || p.pipes[effectGlyph|effectTransformed] == 0 || p.pipes[0] != 0 || p.pipes[effectTransformed] != 0 {
+				t.Fatalf("wanted only the text variants of %s: %+v", fx.Name, p)
+			}
+			continue
+		}
 		if len(fx.SPIRV.Compiled) == 0 {
 			if p != nil {
 				t.Fatal("made a pipeline for an effect without a module")

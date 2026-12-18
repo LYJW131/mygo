@@ -673,7 +673,7 @@ func Prepare(p platform.DMABUFPresenter, ready func()) bool {
 
 // prepareEffects makes the usual window variants, including the one for
 // transformed layers during transitions. All other variants remain lazy.
-func (d *device) prepareEffects(effects []*scene.Effect) {
+func (d *device) prepareEffects(effects []scene.EarlyEffect) {
 	// Keep the main thread and the general pipeline running alongside
 	// the independent builds. Even a dozen hints can otherwise leave a
 	// fast machine drawing in memory for hundreds of milliseconds. Bound
@@ -687,11 +687,15 @@ func (d *device) prepareEffects(effects []*scene.Effect) {
 			f.format = formatB8G8R8A8Unorm
 			r := Renderer{d: d, cur: f}
 			for j := i; j < len(effects); j += len(parts) {
-				e := effects[j]
+				e := effects[j].Effect
 				if len(e.SPIRV.Compiled) == 0 {
 					continue
 				}
-				for _, v := range []effectVariant{0, effectTransformed} {
+				var base effectVariant
+				if effects[j].Glyphs {
+					base = effectGlyph
+				}
+				for _, v := range []effectVariant{base, base | effectTransformed} {
 					if _, err := r.effectPipeline(e, v); err != nil {
 						// A hint must not leave even a working variant
 						// unusable. Let a real draw retry the failed one.
