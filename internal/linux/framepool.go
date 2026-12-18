@@ -4,6 +4,7 @@ package linux
 
 import (
 	"image"
+	"runtime"
 	"slices"
 	"sync"
 	"unsafe"
@@ -76,6 +77,12 @@ var (
 // a buffer, which it returns for GTK to hold until it calls release with
 // its key. The renderer is free to draw into pix again as it returns.
 func (p *framePool) present(pix []byte, stride, width, height int, damage []image.Rectangle) *frameBuf {
+	// A software renderer may describe a full repaint with a rectangle.
+	// Record that as a whole frame too, so reusing an older buffer never
+	// copies the entire window once for every frame it missed.
+	if len(damage) == 1 && stride == width*4 && damage[0] == image.Rect(0, 0, width, height) {
+		damage = nil
+	}
 	framesMu.Lock()
 	p.frame++
 	p.damage[p.frame%frameHistory] = frameDamage{width: width, height: height, rects: slices.Clone(damage), whole: damage == nil}
@@ -96,7 +103,8 @@ func (p *framePool) present(pix []byte, stride, width, height int, damage []imag
 	}
 	clear(p.spare[len(kept):])
 	p.spare = kept
-	if b == nil {
+	fresh := b == nil
+	if fresh {
 		frameKey++
 		b = &frameBuf{pool: p, mem: p.alloc(stride * height), stride: stride, width: width, height: height, key: frameKey}
 		frameBufs[b.key] = b
@@ -108,7 +116,17 @@ func (p *framePool) present(pix []byte, stride, width, height int, damage []imag
 	// Neither GTK nor another frame has b now: copy without the lock.
 	dst := b.bytes()
 	if whole {
-		copy(dst, pix[:stride*height])
+		// Fresh buffers can fault in thousands of pages. Split the first
+		// write across two CPUs before GTK takes its immutable reference.
+		if fresh && len(dst) >= 4<<20 && runtime.GOMAXPROCS(0) > 1 {
+			cut := len(dst) / 2
+			var w sync.WaitGroup
+			w.Go(func() { copy(dst[cut:], pix[cut:len(dst)]) })
+			copy(dst[:cut], pix[:cut])
+			w.Wait()
+		} else {
+			copy(dst, pix[:stride*height])
+		}
 		return b
 	}
 	bounds := image.Rect(0, 0, width, height)
