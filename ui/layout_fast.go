@@ -72,7 +72,7 @@ const lmComplexContainer = lmGrid | lmStacked | lmWrap | lmReverse | lmBaseline 
 
 // updateMeta recomputes the precomputed layout summary for slot.
 func (t *styleTable) updateMeta(slot uint32) {
-	s := &t.list[slot]
+	s := t.list[slot]
 	var f uint32
 	var ex uint8
 	if s.Direction == style.Horizontal {
@@ -412,7 +412,7 @@ func (e *engine) contentHeightFast(id nodeID, m *layMeta, cw float32) (h float32
 			if cm.flags&(lmFixedH|lmHasMinMaxH|lmHasBasis|lmHasAspect|lmHasGrow|lmYieldGrow) == lmFixedH {
 				chVal = cm.h
 			} else {
-				cs := &e.styles.list[cn.rstyle&styleSlotMask]
+				cs := e.styles.list[cn.rstyle&styleSlotMask]
 				al := align
 				if cm.flags&lmHasAlignSelf != 0 {
 					al = cs.AlignSelf
@@ -530,7 +530,7 @@ func (e *engine) contentHeightFast(id nodeID, m *layMeta, cw float32) (h float32
 			if cm.flags&lmHasMinMaxH == 0 {
 				chVal = cm.h
 			} else {
-				cs := &e.styles.list[cn.rstyle&styleSlotMask]
+				cs := e.styles.list[cn.rstyle&styleSlotMask]
 				if cs.MinHeight.IsIntrinsic() || cs.MaxHeight.IsIntrinsic() {
 					return 0, false, false
 				}
@@ -542,7 +542,7 @@ func (e *engine) contentHeightFast(id nodeID, m *layMeta, cw float32) (h float32
 			if cm.flags&lmHasMinMaxH != 0 {
 				return 0, false, false
 			}
-			cs := &e.styles.list[cn.rstyle&styleSlotMask]
+			cs := e.styles.list[cn.rstyle&styleSlotMask]
 			hv, cConst := e.naturalHeightConst(c, cs, cm, inf, inf)
 			if !cConst {
 				return 0, false, false
@@ -967,7 +967,7 @@ func (e *engine) streamColumn(id nodeID, m *layMeta, align style.Alignment, cw, 
 			w = max(cw-ml-mr, cm.padL+cm.padR)
 			wIndep = prevWI
 		} else {
-			cs := &e.styles.list[cn.rstyle&styleSlotMask]
+			cs := e.styles.list[cn.rstyle&styleSlotMask]
 			noIntMinMax := !cs.MinWidth.IsIntrinsic() && !cs.MaxWidth.IsIntrinsic()
 			if v, rok := cs.Width.Resolve(cw); rok {
 				w = e.clampWFor(c, cs, v, cw)
@@ -987,7 +987,7 @@ func (e *engine) streamColumn(id nodeID, m *layMeta, align style.Alignment, cw, 
 			// Inline hConst / cached naturalHeight hit — ZERO function calls!
 			h = max(cn.hh, cm.padT+cm.padB)
 		} else {
-			cs := &e.styles.list[cn.rstyle&styleSlotMask]
+			cs := e.styles.list[cn.rstyle&styleSlotMask]
 			var base float32
 			hasBasis := false
 			bLen := cs.basis(false)
@@ -1116,7 +1116,7 @@ func (e *engine) streamColumn(id nodeID, m *layMeta, align style.Alignment, cw, 
 				}
 				if trackFlow {
 					if cm.extra&lmeHasInk != 0 {
-						cs := &e.styles.list[kn.rstyle&styleSlotMask]
+						cs := e.styles.list[kn.rstyle&styleSlotMask]
 						if im := e.reach(c, false) + 3*max(cs.Blur, 0) + 16; im > maxPad {
 							maxPad = im
 						}
@@ -1206,7 +1206,7 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 			fk.cross = cm.h
 			fk.flags |= fkCrossKnown | fkHIndep
 		} else if cm.flags&(lmFixedH|lmPctH) != 0 {
-			cs := &styles[cn.rstyle&styleSlotMask]
+			cs := styles[cn.rstyle&styleSlotMask]
 			if cs.MinHeight.IsIntrinsic() || cs.MaxHeight.IsIntrinsic() {
 				e.fkBuf = e.fkBuf[:start]
 				return 0, 0, false, false
@@ -1228,7 +1228,7 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 					fk.flags |= fkHIndep
 				}
 			} else {
-				cs := &styles[cn.rstyle&styleSlotMask]
+				cs := styles[cn.rstyle&styleSlotMask]
 				if cs.MinHeight.IsIntrinsic() || cs.MaxHeight.IsIntrinsic() {
 					e.fkBuf = e.fkBuf[:start]
 					return 0, 0, false, false
@@ -1285,7 +1285,7 @@ func (e *engine) fastRow(id nodeID, m *layMeta, align, justify style.Alignment, 
 		wIndep := false
 		minFromContent := false
 		if cm.flags&lmHasMinMaxW != 0 {
-			cs := &styles[cn.rstyle&styleSlotMask]
+			cs := styles[cn.rstyle&styleSlotMask]
 			if cs.MinWidth.IsIntrinsic() || cs.MaxWidth.IsIntrinsic() {
 				e.fkBuf = e.fkBuf[:start]
 				return 0, 0, false, false
@@ -1570,7 +1570,7 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 			fk.cross = cm.w
 			fk.flags |= fkCrossKnown | fkWIndep
 		} else if cm.flags&(lmFixedW|lmPctW) != 0 {
-			cs := &styles[cn.rstyle&styleSlotMask]
+			cs := styles[cn.rstyle&styleSlotMask]
 			if cs.MinWidth.IsIntrinsic() || cs.MaxWidth.IsIntrinsic() {
 				e.fkBuf = e.fkBuf[:start]
 				return 0, 0, false, false
@@ -1590,7 +1590,7 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 					fk.flags |= fkWIndep
 				}
 			} else {
-				cs := &styles[cn.rstyle&styleSlotMask]
+				cs := styles[cn.rstyle&styleSlotMask]
 				if cs.MinWidth.IsIntrinsic() || cs.MaxWidth.IsIntrinsic() {
 					e.fkBuf = e.fkBuf[:start]
 					return 0, 0, false, false
@@ -1639,7 +1639,7 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 			} else if cn.hpass != 0 && (cn.hw == fk.cross || cn.hConst) {
 				fk.base = cn.hh
 			} else {
-				fk.base, _ = e.naturalHeightConst(c, &styles[cn.rstyle&styleSlotMask], cm, fk.cross, ch)
+				fk.base, _ = e.naturalHeightConst(c, styles[cn.rstyle&styleSlotMask], cm, fk.cross, ch)
 			}
 		}
 		// Min / max main height.
@@ -1647,7 +1647,7 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 		hIndep := false
 		minFromContent := false
 		if cm.flags&lmHasMinMaxH != 0 {
-			cs := &styles[cn.rstyle&styleSlotMask]
+			cs := styles[cn.rstyle&styleSlotMask]
 			if cs.MinHeight.IsIntrinsic() || cs.MaxHeight.IsIntrinsic() {
 				e.fkBuf = e.fkBuf[:start]
 				return 0, 0, false, false
@@ -1890,7 +1890,7 @@ func (e *engine) fastCol(id nodeID, m *layMeta, align, justify style.Alignment, 
 				}
 				if trackFlow {
 					if cm.extra&lmeHasInk != 0 {
-						cs := &e.styles.list[kn.rstyle&styleSlotMask]
+						cs := e.styles.list[kn.rstyle&styleSlotMask]
 						if im := e.reach(k.id, false) + 3*max(cs.Blur, 0) + 16; im > maxPad {
 							maxPad = im
 						}
@@ -2050,7 +2050,7 @@ func (e *engine) arrangeOutOfFlowList(id nodeID, s *cstyle, w, h float32, rtl bo
 			}
 			continue
 		}
-		if e.arrangeOneOutOfFlow(c, &styles[slot], bl, bt, pw, ph, w, h, rtl) {
+		if e.arrangeOneOutOfFlow(c, styles[slot], bl, bt, pw, ph, w, h, rtl) {
 			over = true
 		}
 		nodes = e.nodes

@@ -452,7 +452,10 @@ type styleTable struct {
 	// into every app.
 	ids  map[uint64]uint32
 	same []uint32
-	list []cstyle
+	// Slots get their styles in small groups. Growing the table only
+	// copies pointers. The pointers in the unused tail up to cap(list)
+	// are either ready for the next slots or nil.
+	list []*cstyle
 	// meta holds a compact precomputed layout summary for each slot of list,
 	// avoiding scattered reads across cstyle during hot layout passes.
 	meta []layMeta
@@ -553,7 +556,7 @@ var styleTables atomic.Uint64
 
 func newStyleTable() styleTable {
 	var empty cstyle
-	return styleTable{serial: styleTables.Add(1) & (1<<32 - 1), ids: map[uint64]uint32{empty.hash(): 1}, same: []uint32{0}, list: []cstyle{empty},
+	return styleTable{serial: styleTables.Add(1) & (1<<32 - 1), ids: map[uint64]uint32{empty.hash(): 1}, same: []uint32{0}, list: []*cstyle{&empty},
 		meta: []layMeta{{}}, hashes: []uint64{empty.hash()}, hashed: []uint8{hashKnown}, gens: []uint16{0}, next: styleSweepAt, resolved: map[uint64]uint32{}, pairs: new([256]stylePair), composedAt: 1}
 }
 
@@ -673,7 +676,7 @@ func (t *styleTable) intern(s cstyle) uint32 { return t.internp(&s) }
 // of *s (canon).
 func (t *styleTable) internp(s *cstyle) uint32 {
 	for _, r := range t.recent {
-		if r != 0 && sameBytes(s, &t.list[(r-1)&styleSlotMask]) {
+		if r != 0 && sameBytes(s, t.list[(r-1)&styleSlotMask]) {
 			return r - 1
 		}
 	}
@@ -690,7 +693,7 @@ func (t *styleTable) find(s *cstyle) uint32 {
 	t.canonStates(s)
 	h := s.hash()
 	for i := t.ids[h]; i != 0; i = t.same[(i-1)&styleSlotMask] {
-		if s.equal(&t.list[(i-1)&styleSlotMask]) {
+		if s.equal(t.list[(i-1)&styleSlotMask]) {
 			return i - 1
 		}
 	}
@@ -713,7 +716,7 @@ const (
 // that no hash finds).
 func (t *styleTable) add(s *cstyle, same uint32) uint32 {
 	slot := t.reserve()
-	t.list[slot] = *s
+	*t.list[slot] = *s
 	return t.commit(slot, same)
 }
 
@@ -730,7 +733,15 @@ func (t *styleTable) reserve() uint32 {
 	if slot > styleSlotMask {
 		panic("ui: more than 4M distinct styles in a window")
 	}
-	t.list = append(t.list, cstyle{})
+	if int(slot) == cap(t.list) || t.list[:cap(t.list)][slot] == nil {
+		// Grow gradually for small windows. Thirty-two styles fit
+		// in a small allocation even on a 64-bit system.
+		batch := make([]cstyle, min(32, len(t.list)))
+		for i := range batch {
+			t.list = append(t.list, &batch[i])
+		}
+	}
+	t.list = t.list[:slot+1]
 	t.meta = append(t.meta, layMeta{})
 	t.same = append(t.same, 0)
 	t.hashes = append(t.hashes, 0)
@@ -745,7 +756,7 @@ func (t *styleTable) reserve() uint32 {
 // unreserve frees a slot reserve returned, which held no style: no id
 // of it was given out.
 func (t *styleTable) unreserve(slot uint32) {
-	t.list[slot] = cstyle{}
+	*t.list[slot] = cstyle{}
 	t.meta[slot] = layMeta{}
 	t.free = append(t.free, slot)
 }
@@ -789,7 +800,7 @@ func (t *styleTable) own(id uint32, s *cstyle) uint32 {
 func (t *styleTable) ownChanged(id uint32, s *cstyle) (uint32, bool) {
 	if id != 0 && t.valid(id) && t.hashed[id&styleSlotMask] == hashOwn {
 		slot := id & styleSlotMask
-		o := &t.list[slot]
+		o := t.list[slot]
 		if mo, ms := sa.Mask(o.p()), sa.Mask(s.p()); *mo == *ms && !sa.HasStates(s.p()) {
 			// The same units, the only bytes either holds (an attribute
 			// writes the units it marks), and no states: those alone
@@ -824,7 +835,7 @@ func (t *styleTable) addOwn(s *cstyle) uint32 {
 		t.canonStates(s)
 	}
 	slot := t.reserve()
-	t.list[slot] = *s
+	*t.list[slot] = *s
 	if !t.logical && t.list[slot].anyLogical() {
 		t.logical = true
 	}
@@ -980,7 +991,9 @@ func (e *engine) compactStyles() (packed, moved bool) {
 		if lo == hi {
 			break
 		}
-		t.list[lo], t.meta[lo] = t.list[hi], t.meta[hi]
+		// Keep the storage of the low slot. Dropping the high slots
+		// then releases the groups they came from.
+		*t.list[lo], t.meta[lo] = *t.list[hi], t.meta[hi]
 		t.hashes[lo], t.hashed[lo] = t.hashes[hi], t.hashed[hi]
 		// A free slot's same is the new id of the style it held, plus
 		// one (keep): the sweep after makes it again.
@@ -1001,12 +1014,12 @@ func (e *engine) compactStyles() (packed, moved bool) {
 }
 
 // cut drops the slots of the list from n on, all free and empty, and
-// gives back its arrays where under a quarter of them is in use, 940
-// bytes a slot. The slots' generations stay (gens keeps its length), so
+// gives back its arrays where under a quarter of them is in use.
+// The slots' generations stay (gens keeps its length), so
 // that ids of them kept name no style when reserve makes them again.
 func (t *styleTable) cut(n int) {
 	if c := cap(t.list); c > 256 && n < c/4 {
-		t.list = append(make([]cstyle, 0, 2*n), t.list[:n]...)
+		t.list = append(make([]*cstyle, 0, 2*n), t.list[:n]...)
 		t.meta = append(make([]layMeta, 0, 2*n), t.meta[:n]...)
 		t.same = append(make([]uint32, 0, 2*n), t.same[:n]...)
 		t.hashes = append(make([]uint64, 0, 2*n), t.hashes[:n]...)
@@ -1065,7 +1078,7 @@ func (t *styleTable) sweep(held func(t *styleTable)) {
 		case free[slot]:
 			continue
 		case !live[slot]:
-			t.list[slot] = cstyle{} // drops what it points to
+			*t.list[slot] = cstyle{} // drops what it points to
 			t.meta[slot] = layMeta{}
 			// A new generation now, so that ids of it kept (a bundle's,
 			// bundleID) name no style.
@@ -1276,7 +1289,7 @@ func (t *styleTable) valid(id uint32) bool {
 }
 
 // get returns the style of an id.
-func (t *styleTable) get(id uint32) *cstyle { return &t.list[id&styleSlotMask] }
+func (t *styleTable) get(id uint32) *cstyle { return t.list[id&styleSlotMask] }
 
 // radii returns the radii of the element's corners, in DIPs, from the
 // top left clockwise: its Corners', or its Radius for each.
@@ -1366,7 +1379,7 @@ func resolveKey(id uint32, states uint16, rtl bool) uint64 {
 // merged over it, its logical sides put where they go right to left (rtl)
 // or left to right.
 func (t *styleTable) resolve(id uint32, states uint16, rtl bool) uint32 {
-	s := &t.list[id&styleSlotMask]
+	s := t.list[id&styleSlotMask]
 	logical := t.logical && s.anyLogical()
 	if (states == 0 || !s.hasStates(states)) && !logical {
 		return id

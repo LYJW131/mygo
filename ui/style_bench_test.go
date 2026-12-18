@@ -91,3 +91,15 @@ func BenchmarkStyleRestyleColor1(b *testing.B)    { benchRestyle(b, 1, false) }
 func BenchmarkStyleRestyleColor1000(b *testing.B) { benchRestyle(b, 1000, false) }
 func BenchmarkStyleRestyleWidth1(b *testing.B)    { benchRestyle(b, 1, true) }
 func BenchmarkStyleRestyleWidth1000(b *testing.B) { benchRestyle(b, 1000, true) }
+
+// BenchmarkStyleGrowth measures growing a fresh window's style table,
+// before it has any spare slots for new styles.
+func BenchmarkStyleGrowth(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		table := newStyleTable()
+		for i := 1; i <= 1500; i++ {
+			table.styleID(style.Width(float32(i)))
+		}
+	}
+}
