@@ -905,3 +905,34 @@ func TestCoreTextCachedAttributes(t *testing.T) {
 		t.Fatalf("cached lang hit allocated %.1f times vs %.1f without lang", allocsLang, allocsNoLang)
 	}
 }
+
+// Reusing a context must preserve neither old ink nor its last fill and
+// scale. Rasterize into a fresh context for each reference, then interleave
+// styles at the same scale and across screen changes.
+func TestCoreTextReuseMask(t *testing.T) {
+	t.Parallel()
+	s := New()
+	e := s.engine().(*coreText)
+	glyphs := s.Layout(Params{Text: "Wj字.", Style: Style{Size: 28}}).Lines[0].Glyphs
+	for _, scale := range []float32{1, 2, 1.25, 2} {
+		var refs []bitmap
+		for i, g := range glyphs {
+			e.mask.release()
+			refs = append(refs, e.glyph(g.Font, g.ID, scale, float32(i%4)/4, Flat, false))
+		}
+		var kept []bitmap
+		for i, g := range glyphs {
+			e.glyph(glyphs[0].Font, glyphs[0].ID, scale, 0, Thick, false)
+			kept = append(kept, e.glyph(g.Font, g.ID, scale, float32(i%4)/4, Flat, false))
+		}
+		for i, ref := range refs {
+			if len(ref.pix) == 0 || !bytes.Equal(ref.pix, kept[i].pix) {
+				t.Errorf("different ink for glyph %d at scale %g", i, scale)
+			}
+		}
+	}
+	s.CloseEngine()
+	if e.mask.ctx != 0 || e.mask.pix != nil {
+		t.Error("closed system kept its mask")
+	}
+}

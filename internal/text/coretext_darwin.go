@@ -173,6 +173,7 @@ var ct struct {
 	// Core Graphics
 	colorSpaceWithName      func(name uintptr) uintptr
 	colorSpaceDeviceRGB     func() uintptr
+	bitmapContextData       func(ctx uintptr) unsafe.Pointer
 	bitmapContextCreate     func(data unsafe.Pointer, w, h, bitsPerComponent, bytesPerRow int, space uintptr, info uint32) uintptr
 	contextRelease          func(ctx uintptr)
 	contextAntialias        func(ctx uintptr, on bool)
@@ -289,6 +290,7 @@ func loadCoreText() error {
 	bind(text, &ct.suggestLineBreak, "CTTypesetterSuggestLineBreak")
 	bind(cg, &ct.colorSpaceDeviceRGB, "CGColorSpaceCreateDeviceRGB")
 	bind(cg, &ct.bitmapContextCreate, "CGBitmapContextCreate")
+	bind(cg, &ct.bitmapContextData, "CGBitmapContextGetData")
 	bind(cg, &ct.contextRelease, "CGContextRelease")
 	bind(cg, &ct.contextAntialias, "CGContextSetShouldAntialias")
 	bind(cg, &ct.contextSmoothFonts, "CGContextSetShouldSmoothFonts")
@@ -425,6 +427,7 @@ func bindDirect(cf, text uintptr, addr func(lib uintptr, name string) uintptr) {
 type coreText struct {
 	shapeScratch
 	nativeFonts
+	mask   glyphMask
 	styles [2]uintptr // paragraph styles: left-to-right, right-to-left
 	srgb   uintptr
 	smooth bool // the user leaves font smoothing on
@@ -1705,6 +1708,52 @@ func (e *coreText) baseline(y float32) float32 { return float32(math.Ceil(float6
 // space, as renderers do, without subpixels since macOS 10.14.
 func (e *coreText) textParams() (scene.TextParams, bool) { return scene.TextParams{}, false }
 
+// A bitmap context, including its quantization and positioning state,
+// is expensive to recreate for every character. Keep one alpha-only
+// target for the most recent scale. The context owns its memory.
+const maskSide = 128 // 16 KiB per engine, independent of glyph count
+
+type glyphMask struct {
+	ctx   uintptr
+	scale float64
+	pix   []byte
+}
+
+func (m *glyphMask) release() {
+	if m.ctx != 0 {
+		ct.contextRelease(m.ctx)
+		*m = glyphMask{}
+	}
+}
+
+func configureGlyphContext(ctx uintptr, s float64) {
+	ct.contextAntialias(ctx, true)
+	ct.contextAllowSubpixelPos(ctx, true)
+	ct.contextSubpixelPos(ctx, true)
+	ct.contextAllowQuantize(ctx, false)
+	ct.contextQuantize(ctx, false)
+	ct.contextScaleCTM(ctx, s, s)
+}
+
+func (m *glyphMask) get(scale float64) uintptr {
+	if m.ctx == 0 || scale != m.scale {
+		m.release()
+		ctx := ct.bitmapContextCreate(nil, maskSide, maskSide, 8, maskSide, 0, cgImageAlphaOnly)
+		if ctx == 0 {
+			return 0
+		}
+		data := ct.bitmapContextData(ctx)
+		if data == nil {
+			ct.contextRelease(ctx)
+			return 0
+		}
+		m.ctx, m.scale = ctx, scale
+		m.pix = unsafe.Slice((*byte)(data), maskSide*maskSide)
+		configureGlyphContext(ctx, scale)
+	}
+	return m.ctx
+}
+
 func (e *coreText) glyph(f *Font, id uint32, scale, dx float32, shade Shade, _ bool) bitmap {
 	font := f.native
 	g := uint16(id)
@@ -1731,28 +1780,34 @@ func (e *coreText) glyph(f *Font, id uint32, scale, dx float32, shade Shade, _ b
 		return bitmap{}
 	}
 	color := f.color
-	var pix []byte
 	var ctx uintptr
+	if !color && w <= maskSide && h <= maskSide {
+		ctx = e.mask.get(s)
+	}
+	reuse := ctx != 0
+	stride := w
 	if color {
-		pix = make([]byte, 4*w*h)
-		ctx = ct.bitmapContextCreate(unsafe.Pointer(&pix[0]), w, h, 8, 4*w, e.srgb, cgImageAlphaPremultipliedLst|cgBitmapByteOrder32Big)
+		stride *= 4
+	}
+	pix := make([]byte, stride*h)
+	if reuse {
+		clear(e.mask.pix[:h*maskSide])
 	} else {
-		pix = make([]byte, w*h)
-		ctx = ct.bitmapContextCreate(unsafe.Pointer(&pix[0]), w, h, 8, w, 0, cgImageAlphaOnly)
+		space, info := uintptr(0), uint32(cgImageAlphaOnly)
+		if color {
+			space, info = e.srgb, cgImageAlphaPremultipliedLst|cgBitmapByteOrder32Big
+		}
+		ctx = ct.bitmapContextCreate(unsafe.Pointer(&pix[0]), w, h, 8, stride, space, info)
+		if ctx == 0 {
+			return bitmap{}
+		}
+		configureGlyphContext(ctx, s)
 	}
-	if ctx == 0 {
-		return bitmap{}
-	}
-	ct.contextAntialias(ctx, true)
 	// Font smoothing emboldens glyphs more the lighter the fill color is,
 	// even in a context of alpha alone: the gray of the shade sets how
 	// much. Fonts are shaded while the user leaves it on; thick text is
 	// smoothed with white, the most.
 	ct.contextSmoothFonts(ctx, smooth)
-	ct.contextAllowSubpixelPos(ctx, true)
-	ct.contextSubpixelPos(ctx, true)
-	ct.contextAllowQuantize(ctx, false)
-	ct.contextQuantize(ctx, false)
 	fill := 0.0
 	if shade == Thick {
 		fill = 1
@@ -1760,12 +1815,22 @@ func (e *coreText) glyph(f *Font, id uint32, scale, dx float32, shade Shade, _ b
 		fill = shadeGray(shade)
 	}
 	ct.contextSetFill(ctx, fill, fill, fill, 1)
-	ct.contextScaleCTM(ctx, s, s)
-	// The bitmap's rows go from its top; the context's origin is at its
-	// bottom left, the baseline bottom pixels above it.
-	pos := cgPoint{(x - float64(left)) / s, float64(bottom) / s}
+	// Keep the glyph against the top edge of the larger bitmap. Its
+	// memory starts there, but the context measures up from the bottom.
+	baseline := bottom
+	if reuse {
+		baseline += maskSide - h
+	}
+	pos := cgPoint{(x - float64(left)) / s, float64(baseline) / s}
 	ct.fontDrawGlyphs(font, &g, &pos, 1, ctx)
-	ct.contextRelease(ctx)
+	if reuse {
+		// The glyph cache owns packed pixels across later draws.
+		for row := range h {
+			copy(pix[row*w:(row+1)*w], e.mask.pix[row*maskSide:])
+		}
+	} else {
+		ct.contextRelease(ctx)
+	}
 	runtime.KeepAlive(pix)
 	return bitmap{left: left, top: top, w: w, h: h, pix: pix, color: color}
 }
@@ -2179,9 +2244,10 @@ func (e *coreText) releaseFonts() { e.releaseDead(ct.release) }
 // close releases what the engine holds of Core Text and Core Graphics
 // once its System is unreachable (engineCloser): the fonts of its styles,
 // with their attributes and typesetters, its CTFonts, its paragraph
-// styles, its color space, its italic attribute's name and the
+// styles, its mask, its color space, its italic attribute's name and the
 // descriptors of the app's fonts it registered.
 func (e *coreText) close() {
+	e.mask.release()
 	e.forgetPrimary()
 	e.forgetFonts()
 	e.closeFonts(ct.release)
