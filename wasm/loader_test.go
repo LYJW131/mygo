@@ -46,6 +46,24 @@ assert.equal(pixels(ctx,"f",10,.25), null);
 `)
 }
 
+func TestLoaderMeasureWidth(t *testing.T) {
+	t.Parallel()
+	runLoader(t, `
+const assert = require("node:assert/strict");
+const width = Go[Symbol.for("github.com/egoist/mygo/text/measureWidth.v1")];
+const ctx = {
+  measureText(text) {
+    return {width: this.widths.get(text)};
+  },
+  widths: new Map([["𝄞",7.5],["旅",11],["AV",15.25],["",0]])
+};
+assert.equal(width(ctx,0x1d11e),7.5);
+assert.equal(width(ctx,0x65c5),11);
+assert.equal(width(ctx,"AV"),15.25);
+assert.equal(width(ctx,""),0);
+`)
+}
+
 func runLoader(t *testing.T, test string) {
 	t.Helper()
 	node, err := exec.LookPath("node")

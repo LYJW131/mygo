@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall/js"
+	"unicode/utf8"
 
 	"github.com/egoist/mygo/internal/scene"
 )
@@ -34,8 +35,8 @@ func newEngine() engine {
 type canvasEngine struct {
 	clusterEngine
 	canvas, ctx js.Value
-	// glyphPixels is the optional single-call rasterizer in wasm.Loader.
-	glyphPixels js.Value
+	// Optional single-call canvas helpers from wasm.Loader.
+	glyphPixels, measureWidth js.Value
 	// current is the context's font now, kerning its fontKerning and fill
 	// its fillStyle.
 	current, kerning, fill string
@@ -68,8 +69,12 @@ func newCanvas() *canvasEngine {
 	e := &canvasEngine{fonts: map[string]*Font{}, widths: map[wordKey]float32{}}
 	e.clusterEngine.init(e)
 	if goClass := js.Global().Get("Go"); goClass.Type() == js.TypeFunction {
-		key := js.Global().Get("Symbol").Call("for", "github.com/egoist/mygo/text/glyphPixels.v1")
-		e.glyphPixels = js.Global().Get("Reflect").Call("get", goClass, key)
+		helper := func(name string) js.Value {
+			key := js.Global().Get("Symbol").Call("for", "github.com/egoist/mygo/text/"+name)
+			return js.Global().Get("Reflect").Call("get", goClass, key)
+		}
+		e.glyphPixels = helper("glyphPixels.v1")
+		e.measureWidth = helper("measureWidth.v1")
 	}
 	doc := js.Global().Get("document")
 	if doc.IsUndefined() {
@@ -191,7 +196,18 @@ func (e *canvasEngine) measure(f *Font, text string, noKern bool) float32 {
 			return w
 		}
 	}
-	w := float32(e.ctx.Call("measureText", text).Get("width").Float())
+	var w float32
+	if e.measureWidth.Type() == js.TypeFunction {
+		// A number avoids a JS TextMetrics handle. Send single runes as
+		// numbers too, except the BOM, which wasm_exec's decoder strips.
+		var arg any = text
+		if r, n := utf8.DecodeRuneInString(text); n > 0 && n == len(text) && r != '\uFEFF' {
+			arg = r
+		}
+		w = float32(e.measureWidth.Invoke(e.ctx, arg).Float())
+	} else {
+		w = float32(e.ctx.Call("measureText", text).Get("width").Float())
+	}
 	if len(text) <= maxBytes {
 		if len(e.widths) >= 1<<13 {
 			clear(e.widths)

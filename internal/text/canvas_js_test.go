@@ -305,3 +305,26 @@ func TestCanvasGlyphPixels(t *testing.T) {
 		}
 	}
 }
+
+// The fast path passes single code points, including supplementary ones,
+// as numbers. Clusters, whole words and empty strings stay strings.
+func TestCanvasMeasureWidth(t *testing.T) {
+	fakeCanvas(t)
+	fast, plain := newCanvas(), newCanvas()
+	if fast.measureWidth.Type() != js.TypeFunction {
+		t.Skip("needs the MyGo loader")
+	}
+	plain.measureWidth = js.Undefined()
+	for i, style := range []Style{{Size: 12}, {Size: 22, Italic: true}, {Size: 12}} {
+		f, ref := fast.font(style), plain.font(style)
+		for _, text := range []string{"", "0", "旅", "𝄞", "A\u0308", "AV", "مرحبا", "👨‍👧", "\uFEFF"} {
+			noKern := i == 1
+			if got, want := fast.measure(f, text, noKern), plain.measure(ref, text, noKern); got != want {
+				t.Errorf("width of %q: got %g, want %g", text, got, want)
+			}
+		}
+		if fast.ctx.Get("font").String() != plain.ctx.Get("font").String() || fast.ctx.Get("fontKerning").String() != plain.ctx.Get("fontKerning").String() {
+			t.Fatal("changed font or kerning")
+		}
+	}
+}

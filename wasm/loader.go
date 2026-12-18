@@ -35,6 +35,9 @@ const helpers = `
     }
   });
 
+  install("text/measureWidth.v1", (ctx, text) =>
+    ctx.measureText(typeof text === "number" ? String.fromCodePoint(text) : text).width);
+
   // Mirror canvasEngine.glyph's padded ink box. Leave any resizing to Go.
   install("text/glyphPixels.v1", (ctx, text, scale, dx) => {
     const m = ctx.measureText(text);
