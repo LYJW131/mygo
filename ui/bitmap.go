@@ -315,6 +315,16 @@ func (b *Bitmap) keepPixels() {
 	b.fresh = 0
 }
 
+// PrepareSize makes the smaller copies needed to draw b at w by h
+// device pixels. It leaves the original intact. Drawing at another size
+// still chooses its own level. Call it after decoding, before handing
+// the bitmap to the UI, or on the UI thread.
+func (b *Bitmap) PrepareSize(w, h int) {
+	if b != nil && b.img != nil && w > 0 && h > 0 {
+		b.smaller(min(float32(b.w)/float32(w), float32(b.h)/float32(h)))
+	}
+}
+
 // smaller returns the smallest of the bitmap and its levels that is no
 // smaller than shrink times smaller, for drawing it at that size: a GPU
 // sampling a bitmap far larger than it shows sees only some of its

@@ -246,3 +246,34 @@ func BenchmarkHalve1200(b *testing.B) {
 		halveInto(dst, img)
 	}
 }
+
+// Decoding a bitmap on a worker can also populate the levels its first
+// draw will sample. Preparing must leave both the original and the choice
+// of level for every other size unchanged.
+func TestPrepareBitmapSize(t *testing.T) {
+	t.Parallel()
+	a, b := decodedStripes(t, 513, 251, 7, 2), decodedStripes(t, 513, 251, 7, 2)
+	a.PrepareSize(0, 0)
+	a.PrepareSize(64, 128)
+	if len(a.levels) != 0 {
+		t.Fatal("prepared an undersized level")
+	}
+	a.PrepareSize(64, 31)
+	if len(a.levels) != 3 {
+		t.Fatalf("prepared %d levels, want 3", len(a.levels))
+	}
+	cached := a.levels[2]
+	if a.smaller(8) != cached {
+		t.Error("did not reuse the prepared level")
+	}
+	for _, ratio := range []float32{1, 4, 2, 8, 16} {
+		got, want := a.smaller(ratio), b.smaller(ratio)
+		if got.W != want.W || got.H != want.H || !bytes.Equal(got.Pixels(), want.Pixels()) {
+			t.Errorf("prepared pixels differ for factor %v", ratio)
+		}
+	}
+	a.ReleasePixels()
+	if !bytes.Equal(a.smaller(8).Pixels(), b.smaller(8).Pixels()) {
+		t.Error("prepared pixels changed on restore")
+	}
+}
