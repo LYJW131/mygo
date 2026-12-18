@@ -241,6 +241,21 @@ func TestWebGLPreparedPrograms(t *testing.T) {
 	if tint == 0 || r.effectProgram(e).program != tint {
 		t.Error("linked the effect again")
 	}
+	for _, image := range []struct {
+		slot    **classProgram
+		prefix  string
+		helpers bool
+	}{
+		{&r.blit, "BLIT", false},
+		{&r.blitClip, "BLIT_CLIP", true},
+		{&r.xfImage, "XF_IMAGE", true},
+	} {
+		_, fs := imageSources(plain, image.prefix, image.helpers)
+		saved := c.prepared[fs]
+		if got := r.imageProgram(image.slot, image.prefix, image.helpers); saved == 0 || got.program != saved {
+			t.Errorf("linked the %s image program on first use", image.prefix)
+		}
+	}
 	opaque := c.prepared[plain+"#define OPAQUE_FRAGMENT\n"+classSource]
 	if opaque == 0 || object(opaque).IsNull() {
 		t.Fatal("lost an unclaimed program")

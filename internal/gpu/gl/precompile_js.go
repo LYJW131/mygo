@@ -43,6 +43,11 @@ func (c *Context) Prepare() {
 		queue(header+"#define PASS_VERTEX\n"+shaderSource, header+"#define "+pass+"\n"+shaderSource)
 	}
 	queue(plain+"#define OPAQUE_VERTEX\n"+classSource, plain+"#define OPAQUE_FRAGMENT\n"+classSource)
+	// The first artwork or transformed layer can select any of these
+	// programs. Start their links with the other window shaders.
+	queue(imageSources(plain, "BLIT", false))
+	queue(imageSources(plain, "BLIT_CLIP", true))
+	queue(imageSources(plain, "XF_IMAGE", true))
 	for _, e := range scene.EarlyEffects() {
 		if e.GLSL != "" {
 			queue(vertex, header+EffectSource(e.GLSL))

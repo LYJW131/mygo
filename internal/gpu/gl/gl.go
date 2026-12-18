@@ -964,6 +964,16 @@ func (r *Renderer) opaqueProgram() *classProgram {
 	return p
 }
 
+func imageSources(header, prefix string, withHelpers bool) (string, string) {
+	vs := header + "#define " + prefix + "_VERTEX\n" + classSource
+	fs := header + "#define " + prefix + "_FRAGMENT\n"
+	if withHelpers {
+		fs += shaderSource + "\n"
+	}
+	fs += classSource
+	return vs, fs
+}
+
 // imageProgram compiles and caches a specialized single-source image shader
 // (BLIT, BLIT_CLIP, or XF_IMAGE) in *slot on first use.
 func (r *Renderer) imageProgram(slot **classProgram, prefix string, withHelpers bool) *classProgram {
@@ -971,12 +981,7 @@ func (r *Renderer) imageProgram(slot **classProgram, prefix string, withHelpers 
 		return *slot
 	}
 	p := &classProgram{}
-	vs := r.headerPlain + "#define " + prefix + "_VERTEX\n" + classSource
-	fs := r.headerPlain + "#define " + prefix + "_FRAGMENT\n"
-	if withHelpers {
-		fs += shaderSource + "\n"
-	}
-	fs += classSource
+	vs, fs := imageSources(r.headerPlain, prefix, withHelpers)
 	prog, err := link(vs, fs)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gl: %s shader: %v\n", strings.ToLower(prefix), err)
