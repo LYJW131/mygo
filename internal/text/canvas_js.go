@@ -61,8 +61,17 @@ type fontCSS struct{ pre, family string }
 // and the texts of its glyphs, which a layout kept after the System let go
 // of the Font still draws.
 type canvasFont struct {
-	css    string
-	glyphs *glyphTexts
+	css          string
+	glyphs       *glyphTexts
+	hanW         float32
+	hanCount     uint8
+	hanUniform   bool
+	hanDisagreed bool
+	hanLookups   uint64
+}
+
+func isCanvasHan(r rune) bool {
+	return (r >= 0x4E00 && r <= 0x9FFF) || (r >= 0x3400 && r <= 0x4DBF)
 }
 
 func newCanvas() *canvasEngine {
@@ -155,7 +164,7 @@ func (e *canvasEngine) font(style Style) *Font {
 	// Core Text's font smoothing emboldens lighter text more, and Skia
 	// corrects coverage by the text's luminance. Thick text is drawn in
 	// white, the boldest.
-	f := &Font{Size: size, data: &canvasFont{css, e.glyphs}, shaded: true, thickens: true}
+	f := &Font{Size: size, data: &canvasFont{css: css, glyphs: e.glyphs}, shaded: true, thickens: true}
 	if a := m.Get("fontBoundingBoxAscent"); a.Type() == js.TypeNumber {
 		f.Ascent, f.Descent = float32(a.Float()), float32(m.Get("fontBoundingBoxDescent").Float())
 	} else {
@@ -183,9 +192,32 @@ func (e *canvasEngine) font(style Style) *Font {
 
 // measure returns how wide text is in f, kerned unless noKern.
 func (e *canvasEngine) measure(f *Font, text string, noKern bool) float32 {
+	cf := f.data.(*canvasFont)
+	const maxBytes = 24
+	// Fast path for uniform-width CJK Han ideographs: after 8 distinct Han
+	// runes agree to 1e-3 px, return the cached 1em width without crossing the
+	// Wasm->JS bridge (still spot-checking 1 in 256 lookups against canvas).
+	var singleHan rune
+	if len(text) == 3 {
+		if r, n := utf8.DecodeRuneInString(text); n == 3 && isCanvasHan(r) {
+			singleHan = r
+			if cf.hanUniform && !cf.hanDisagreed {
+				cf.hanLookups++
+				if cf.hanLookups%256 != 0 {
+					return cf.hanW
+				}
+			}
+		}
+	}
+	key := wordKey{f, text, noKern}
+	if len(text) <= maxBytes {
+		if w, ok := e.widths[key]; ok {
+			return w
+		}
+	}
 	// Glyphs draw with the context's kerning. Keep its state the same
-	// whether or not we need to ask for the width.
-	e.setFont(f.data.(*canvasFont).css)
+	// whenever we ask the browser canvas for a measurement.
+	e.setFont(cf.css)
 	kerning := "normal"
 	if noKern {
 		kerning = "none"
@@ -193,13 +225,6 @@ func (e *canvasEngine) measure(f *Font, text string, noKern bool) float32 {
 	if kerning != e.kerning {
 		e.kerning = kerning
 		e.ctx.Set("fontKerning", kerning)
-	}
-	const maxBytes = 24
-	key := wordKey{f, text, noKern}
-	if len(text) <= maxBytes {
-		if w, ok := e.widths[key]; ok {
-			return w
-		}
 	}
 	var w float32
 	if e.measureWidth.Type() == js.TypeFunction {
@@ -213,8 +238,24 @@ func (e *canvasEngine) measure(f *Font, text string, noKern bool) float32 {
 	} else {
 		w = float32(e.ctx.Call("measureText", text).Get("width").Float())
 	}
+	if singleHan != 0 && !cf.hanDisagreed {
+		if cf.hanCount == 0 {
+			cf.hanW = w
+			cf.hanCount = 1
+		} else if math.Abs(float64(w-cf.hanW)) <= 1e-3 {
+			if cf.hanCount < 8 {
+				cf.hanCount++
+				if cf.hanCount == 8 {
+					cf.hanUniform = true
+				}
+			}
+		} else {
+			cf.hanUniform = false
+			cf.hanDisagreed = true
+		}
+	}
 	if len(text) <= maxBytes {
-		if len(e.widths) >= 1<<13 {
+		if len(e.widths) >= 1<<14 {
 			clear(e.widths)
 		}
 		e.widths[key] = w

@@ -449,6 +449,7 @@ type pangoEngine struct {
 	// wrapFonts and wholes hold cached whole-line shaping for wrapping across
 	// widths (wrap_linux.go).
 	ascii     map[pangoStyleKey]*asciiFont
+	cjk       map[pangoStyleKey]*cjkFont
 	wrapFonts map[pangoStyleKey]*wrapFont
 	wholes    map[pangoWholeKey]*keptWhole
 	textSeed  maphash.Seed
@@ -505,6 +506,7 @@ func (e *pangoEngine) resetLayout() {
 
 func (e *pangoEngine) clearFastCaches() {
 	clear(e.ascii)
+	clear(e.cjk)
 	clear(e.wrapFonts)
 	clear(e.wholes)
 	e.resetLayout()
@@ -585,6 +587,7 @@ func newPango() (*pangoEngine, error) {
 		languages:   map[string]uintptr{},
 		hanFamilies: map[[2]string]string{},
 		ascii:       map[pangoStyleKey]*asciiFont{},
+		cjk:         map[pangoStyleKey]*cjkFont{},
 		wrapFonts:   map[pangoStyleKey]*wrapFont{},
 		wholes:      map[pangoWholeKey]*keptWhole{},
 		textSeed:    maphash.MakeSeed(),
@@ -883,6 +886,9 @@ func (e *pangoEngine) shape(text []rune, style Style, spans []Span, width float3
 		return nil
 	}
 	if lines := e.shapeASCII(text, style, spans, width, rtl); lines != nil {
+		return lines
+	}
+	if lines := e.shapeCJK(text, style, spans, width, rtl); lines != nil {
 		return lines
 	}
 	if wrapsFromWholePango(text, style, spans, width, rtl, wholeWords) {

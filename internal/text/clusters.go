@@ -37,6 +37,17 @@ type clusterEngine struct {
 	// from shapeScratch, just like the native engines.
 	clusters       []cluster
 	bounds, breaks []int
+	fontAt         []uint8
+	levels         []bidi.Level
+}
+
+func mayBeRTL(r rune) bool {
+	return (r >= 0x0590 && r <= 0x08FF) ||
+		(r >= 0x200E && r <= 0x200F) ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069) ||
+		(r >= 0xFB1D && r <= 0xFEFC) ||
+		r >= 0x10800
 }
 
 // clusterHost is the text stack of a clusterEngine.
@@ -114,7 +125,7 @@ func (e *clusterEngine) init(host clusterHost) {
 // that layouts keep still hold.
 func (e *clusterEngine) forgetGlyphs() {
 	e.dropScratch()
-	e.clusters, e.bounds, e.breaks = nil, nil, nil
+	e.clusters, e.bounds, e.breaks, e.fontAt, e.levels = nil, nil, nil, nil, nil
 	clear(e.emoji)
 	clear(e.words)
 	e.glyphs = newGlyphTexts()
@@ -196,12 +207,21 @@ func (e *clusterEngine) shape(text []rune, style Style, spans []Span, width floa
 		return nil
 	}
 	// The style of each rune: spans', then the text's.
-	styles := make([]Style, 0, len(spans)+1)
-	fontAt := make([]uint8, len(text))
-	{
+	var stylesBuf [4]Style
+	var fontsBuf [4]*Font
+	styles := stylesBuf[:0]
+	n := len(text)
+	if cap(e.fontAt) < n {
+		e.fontAt = make([]uint8, n)
+	}
+	fontAt := e.fontAt[:n]
+	if len(spans) == 0 {
+		clear(fontAt)
+		styles = append(styles, style)
+	} else {
 		start := 0
 		for _, sp := range spans {
-			end := min(sp.End, len(text))
+			end := min(sp.End, n)
 			if end <= start {
 				continue
 			}
@@ -214,23 +234,29 @@ func (e *clusterEngine) shape(text []rune, style Style, spans []Span, width floa
 				break
 			}
 		}
-		for i := start; i < len(text); i++ {
+		for i := start; i < n; i++ {
 			fontAt[i] = uint8(len(styles))
 		}
 		styles = append(styles, style)
 	}
-	fonts := make([]*Font, len(styles))
-	for i, s := range styles {
-		fonts[i] = e.host.font(s)
+	fonts := fontsBuf[:0]
+	for _, s := range styles {
+		fonts = append(fonts, e.host.font(s))
 	}
 
 	// The direction of each rune.
-	levels := make([]bidi.Level, len(text))
+	if cap(e.levels) < n {
+		e.levels = make([]bidi.Level, n)
+	}
+	levels := e.levels[:n]
+	clear(levels)
 	mixed := rtl
-	for _, r := range text {
-		if r >= 0x0590 {
-			mixed = true
-			break
+	if !mixed {
+		for _, r := range text {
+			if mayBeRTL(r) {
+				mixed = true
+				break
+			}
 		}
 	}
 	if mixed {
@@ -524,6 +550,21 @@ func (e *clusterEngine) measureWord(out []cluster, text []rune, bounds []int, ct
 // each drawn alone, at the positions the browser gives them in the whole.
 func (e *clusterEngine) measureClusters(out []cluster, text []rune, bounds []int, f *Font, spacing float32, noKern bool, level bidi.Level) []cluster {
 	start, end := bounds[0], bounds[len(bounds)-1]
+	// Fast path for a single cluster (e.g. every CJK ideograph or 1-char word):
+	// avoids rebase, word slice allocation, and duplicate map storage.
+	if len(bounds) == 2 {
+		s := string(text[start:end])
+		w := e.host.measure(f, s, noKern)
+		c := cluster{
+			start: start, end: end, font: f,
+			advance: max(w, 0) + spacing, level: level,
+			text: s,
+		}
+		if isEmoji(text[start:end]) {
+			c.font = e.emojiFont(f)
+		}
+		return append(out, c)
+	}
 	key := wordKey{f, string(text[start:end]), noKern}
 	pens, ok := e.words[key]
 	if !ok {

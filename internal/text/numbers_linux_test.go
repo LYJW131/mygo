@@ -10,7 +10,7 @@ import (
 // Numbers and short ASCII strings put together match what Pango shapes.
 func TestPangoNumbers(t *testing.T) {
 	numbers := []string{"0", "7", "11", "1,234,567.89", "-42.5%", "+3.14", "$1,000", "1.1.1.1", "$-0.50", "%%", "--", "..", "1+1-1", "00000000000000000000000000000000", "12.345", "98765.4321", "Olivia Schmidt", "#10200", "08:00"}
-	styles := []Style{{Size: 11}, {Size: 13}, {Size: 13, Weight: 700}, {Size: 14, Italic: true}, {Size: 14, Family: "monospace"}, {Size: 16, Family: "sans-serif"}, {Size: 15, Family: "serif"}, {Size: 13, Lang: "zh-Hans"}, {Size: 13, Lang: "en"}}
+	styles := []Style{{Size: 11}, {Size: 11, Features: "tnum"}, {Size: 13}, {Size: 13, Weight: 700}, {Size: 13, Features: "tnum"}, {Size: 14, Italic: true}, {Size: 14, Family: "monospace"}, {Size: 16, Family: "sans-serif"}, {Size: 15, Family: "serif"}, {Size: 13, Lang: "zh-Hans"}, {Size: 13, Lang: "en"}}
 	s := newSystem()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -63,7 +63,7 @@ func TestPangoNumbersLeftOut(t *testing.T) {
 		{text: "123", style: style, rtl: true},
 		{text: "123", style: style, spans: []Span{{End: 1, Weight: 700}}},
 		{text: "123", style: Style{Size: 13, LetterSpacing: 1}},
-		{text: "123", style: Style{Size: 13, Features: "tnum"}},
+		{text: "123", style: Style{Size: 13, Features: "smcp"}},
 		{text: "123", style: Style{Size: 13, Lang: "tr"}},
 		{text: "123456", style: style, width: 5},
 		{text: strings.Repeat("1", maxASCII+1), style: style},
