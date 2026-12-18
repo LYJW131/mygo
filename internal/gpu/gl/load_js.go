@@ -45,6 +45,21 @@ var (
 	errLoad error
 )
 
+// Hosts using the standard Go loader without MyGo's helpers use the
+// individual GL calls. Always use the current context, including after
+// context loss and when switching between canvases.
+func init() {
+	goClass := js.Global().Get("Go")
+	if goClass.Type() != js.TypeFunction {
+		return
+	}
+	key := js.Global().Get("Symbol").Call("for", "github.com/egoist/mygo/gl/instancePointers.v1")
+	bind := js.Global().Get("Reflect").Call("get", goClass, key)
+	if bind.Type() == js.TypeFunction {
+		instancePointers = func(offset uintptr) { bind.Invoke(cur.v, attributes, offset) }
+	}
+}
+
 // objectKey is the property of a WebGL object holding its number.
 const objectKey = "__mygo"
 

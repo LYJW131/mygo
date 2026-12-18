@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo/wasm"
 )
 
 // Browsers run apps of native UI compiled to WebAssembly (GOOS=js
@@ -124,7 +126,7 @@ func wasmLoader() ([]byte, error) {
 	if root == "" {
 		return nil, errors.New("cannot find Go's GOROOT")
 	}
-	return os.ReadFile(filepath.Join(root, "lib", "wasm", "wasm_exec.js"))
+	return wasm.Loader(root)
 }
 
 // webIcon returns the app's icon as the page's, if it has one.

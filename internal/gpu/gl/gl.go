@@ -526,6 +526,10 @@ func passLink(header, name string) (passProgram, error) {
 // attributes is the number of float4s in a gpu.Instance.
 const attributes = gpu.InstanceSize / 16
 
+// instancePointers, when available, points all the attributes at once,
+// crossing from WebAssembly to JavaScript once per batch.
+var instancePointers func(offset uintptr)
+
 func compile(kind uint32, src string) (uint32, error) {
 	s := glCreateShader(kind)
 	setShaderSource(s, src)
@@ -1361,8 +1365,12 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 		// Instances draw from the batch's first: without base instances in
 		// OpenGL ES 3.0, the attributes start there.
 		offset := uintptr(bt.Start * gpu.InstanceSize)
-		for i := range uint32(attributes) {
-			glVertexAttribPointer(i, 4, glFloat, false, int32(gpu.InstanceSize), offset+uintptr(i)*16)
+		if runtime.GOOS == "js" && instancePointers != nil {
+			instancePointers(offset)
+		} else {
+			for i := range uint32(attributes) {
+				glVertexAttribPointer(i, 4, glFloat, false, int32(gpu.InstanceSize), offset+uintptr(i)*16)
+			}
 		}
 		// Drawn once in each rectangle of the part it meets, which are
 		// apart from each other.
