@@ -57,6 +57,9 @@ func TestCanvasKeepAll(t *testing.T) {
 		}
 		return out
 	}
+	// Allow five syllables in the actual font. Only the Node stand-in
+	// measures every syllable and space as 10 DIPs.
+	width := e.measure(e.font(Style{Size: 16}), "가나다라마", false) + 0.5
 	const text = "안녕하세요 반갑습니다 오늘은 날씨가 좋네요"
 	for _, c := range []struct {
 		text, lang string
@@ -70,7 +73,7 @@ func TestCanvasKeepAll(t *testing.T) {
 		{"가나 다라마바사아자 차", "ko", false, []int{3, 8, 12}},
 		{"가나 다라마바사아자 차", "ko", true, []int{3, 11, 12}},
 	} {
-		if got := ends(c.text, c.lang, 50, c.wholeWords); !slices.Equal(got, c.want) {
+		if got := ends(c.text, c.lang, width, c.wholeWords); !slices.Equal(got, c.want) {
 			t.Errorf("%q in %q, whole words %v: lines end at %v, want %v", c.text, c.lang, c.wholeWords, got, c.want)
 		}
 	}
@@ -136,7 +139,9 @@ func TestCanvasBreakAll(t *testing.T) {
 	checkLines(t, l)
 
 	// Korean words break between syllables under BreakAll.
-	l = s.Layout(Params{Text: "가나 다라마바", Style: Style{Size: 16, Lang: "ko"}, Width: 50, BreakAll: true})
+	ko := Style{Size: 16, Lang: "ko"}
+	width := s.Layout(Params{Text: "가나 다라", Style: ko}).Width + 0.5
+	l = s.Layout(Params{Text: "가나 다라마바", Style: ko, Width: width, BreakAll: true})
 	if got := texts(l); !slices.Equal(got, []string{"가나 다라", "마바"}) {
 		t.Errorf("Korean with BreakAll: %q", got)
 	}
