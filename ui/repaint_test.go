@@ -433,3 +433,35 @@ func testerOn(sys *text.System, view func(), width, height float32) *Tester {
 	t.Frame()
 	return t
 }
+
+// A hint between the last paint and a navigation can grow the atlas.
+// Losing that frame also loses the source scene of a transition.
+func TestSnapshotAfterTextPreparation(t *testing.T) {
+	sys := text.New()
+	defer sys.CloseEngine()
+	var c *Context
+	tt := testerOn(sys, func() {
+		c = Current()
+		Text("Source")
+	}, 230, 100)
+	defer tt.Close()
+	if c.Snapshot() == nil {
+		t.Fatal("source frame missing")
+	}
+	a := sys.MaskAtlas
+	gen := a.Generation()
+	for i := 22; i < 64 && a.Generation() == gen; i += 3 {
+		l := c.ShapeText("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", style.FontSize(float32(i)), 0)
+		c.PrepareText(l, style.RGB(30, 30, 30))
+	}
+	if a.Generation() == gen {
+		t.Fatal("no growth")
+	}
+	if c.Snapshot() == nil {
+		t.Error("growing the atlas dropped a live snapshot")
+	}
+	a.Reset()
+	if c.Snapshot() != nil {
+		t.Error("reused a frame after its glyphs were discarded")
+	}
+}

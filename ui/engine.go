@@ -213,7 +213,7 @@ type engine struct {
 
 	// The scenes: cur is built from prev, reusing what did not change.
 	cur, prev *scene.Scene
-	// textGen is the text system's atlas generations prev was painted
+	// textGen is the text system's atlas placements prev was painted
 	// with: glyphs of another refer to other places in the atlases.
 	textGen [2]uint64
 	// textVer is the versions of the atlases when prev was painted: the

@@ -624,7 +624,7 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 	look := *e.paintStyle(id)
 	look.Pose, look.Transforms, look.Opacity, look.Blur = style.Transform{}, nil, style.Fraction{}, 0
 	ring := e.focused == id && e.focusVisible
-	atlases := [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+	atlases := e.glyphPositions()
 	redraw := !st.drawn || st.atlases != atlases || st.bmp.w != w || st.bmp.h != h || st.x0 != fx || st.y0 != fy || st.scale != s ||
 		!st.look.equal(&look) || st.ring != ring || st.theme != e.theme
 	if !redraw && !st.freeze {
@@ -681,7 +681,7 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 		// The atlases as the content left them: its first glyphs, as a
 		// window's first emoji or its subpixel ones (ClearType), size an
 		// empty atlas anew (System.alloc), which moves no glyph painted.
-		st.atlases = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+		st.atlases = e.glyphPositions()
 		e.stats.Layers++
 	}
 	if st.fx != nil {

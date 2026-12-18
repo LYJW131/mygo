@@ -104,9 +104,9 @@ func TestAtlasRepackAndGrow(t *testing.T) {
 			}
 		}
 	}
-	gen := a.Generation()
+	gen, placement := a.Generation(), a.Placement()
 	pos, ok := a.Repack(kept)
-	if !ok || a.Generation() == gen {
+	if !ok || a.Generation() == gen || a.Placement() == placement {
 		t.Fatalf("Repack: %v, generation %d", ok, a.Generation())
 	}
 	check("repacked", pos)
@@ -114,11 +114,26 @@ func TestAtlasRepackAndGrow(t *testing.T) {
 		t.Error("Repack placed a rectangle wider than the atlas")
 	}
 	check("after a failed repack", pos)
+	gen, placement = a.Generation(), a.Placement()
 	if !a.Grow() || a.W != 64 || a.H != 64 {
 		t.Fatalf("Grow: %dx%d", a.W, a.H)
+	}
+	if a.Generation() == gen || a.Placement() != placement {
+		t.Error("growth must replace the texture but keep the display list")
 	}
 	check("grown", pos)
 	if _, _, ok := a.Alloc(40, 40); !ok {
 		t.Error("no room after growing")
+	}
+}
+
+func TestGrowDropsTransientPositions(t *testing.T) {
+	a := NewAtlas(1, 32, 32)
+	pos := a.Placement()
+	if _, _, ok := a.AllocTransient(5, 5); !ok {
+		t.Fatal("no transient room")
+	}
+	if !a.Grow() || a.Placement() == pos {
+		t.Error("a transient mask survived resizing")
 	}
 }

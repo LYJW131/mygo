@@ -25,9 +25,9 @@ type Atlas struct {
 	W, H int
 	Pix  []byte
 
-	gen     uint64
-	version uint64
-	log     []atlasChange
+	gen, placement uint64
+	version        uint64
+	log            []atlasChange
 	// Lasting shelves span rows [0, bottom), transient ones [top, H).
 	shelves, transient []shelf
 	bottom, top        int
@@ -46,12 +46,17 @@ const atlasLog = 512
 
 // NewAtlas returns an empty w×h atlas of bpp bytes per pixel.
 func NewAtlas(bpp, w, h int) *Atlas {
-	return &Atlas{BPP: bpp, W: w, H: h, Pix: make([]byte, w*h*bpp), gen: 1, top: h}
+	return &Atlas{BPP: bpp, W: w, H: h, Pix: make([]byte, w*h*bpp), gen: 1, placement: 1, top: h}
 }
 
 // Generation changes when the atlas is resized, reset or repacked, which
 // makes renderers create a new texture and upload all of it.
 func (a *Atlas) Generation() uint64 { return a.gen }
+
+// Placement changes when a resize, reset or repack can invalidate pixel
+// positions in an existing display list. Growing a lasting atlas alone
+// changes the texture and its normalized coordinates, but keeps the pixels.
+func (a *Atlas) Placement() uint64 { return a.placement }
 
 // Version increases with every change.
 func (a *Atlas) Version() uint64 { return a.version }
@@ -173,9 +178,10 @@ func (a *Atlas) Grow() bool {
 	for j := 0; j < a.bottom; j++ {
 		copy(pix[j*w*a.BPP:], a.Pix[j*a.W*a.BPP:(j+1)*a.W*a.BPP])
 	}
+	dropped := len(a.transient) > 0
 	a.W, a.H, a.Pix = w, h, pix
 	a.ResetTransient()
-	a.changedAll()
+	a.changedAll(dropped)
 	return true
 }
 
@@ -217,7 +223,7 @@ func (a *Atlas) Repack(rects []image.Rectangle) ([]image.Point, bool) {
 	}
 	a.shelves, a.bottom = plan.shelves, plan.bottom
 	a.ResetTransient()
-	a.changedAll()
+	a.changedAll(true)
 	return pos, true
 }
 
@@ -227,11 +233,14 @@ func (a *Atlas) Reset() {
 	a.shelves = a.shelves[:0]
 	a.bottom = 0
 	a.ResetTransient()
-	a.changedAll()
+	a.changedAll(true)
 }
 
 // changedAll makes renderers upload the whole atlas.
-func (a *Atlas) changedAll() {
+func (a *Atlas) changedAll(moved bool) {
+	if moved {
+		a.placement++
+	}
 	a.gen++
 	a.version++
 	a.log = a.log[:0]

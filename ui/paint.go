@@ -13,11 +13,15 @@ import (
 // continuousCorners curves rounded corners as Apple does, on macOS.
 const continuousCorners = runtime.GOOS == "darwin"
 
+func (e *engine) glyphPositions() [2]uint64 {
+	return [2]uint64{e.text.MaskAtlas.Placement(), e.text.ColorAtlas.Placement()}
+}
+
 // atlasesMoved reports whether the glyph atlases every window shares made
 // room (System.MakeRoom) since the last frame painted: its glyphs refer
 // to where they were then, which may hold others now.
 func (e *engine) atlasesMoved() bool {
-	return e.textGen != [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+	return e.textGen != e.glyphPositions()
 }
 
 // atlasesWritten reports whether anything was put in the atlases since
@@ -49,7 +53,7 @@ func (e *engine) paint() {
 	cur, prev := e.cur, e.prev
 	s := e.scale
 	pw, ph := e.pixels()
-	gens := [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+	gens := e.glyphPositions()
 	reuse := prev.Width == pw && prev.Height == ph && prev.Scale == s && gens == e.textGen && e.theme0 == e.theme
 	// A window whose system does not round its corners (Windows 10,
 	// Linux) cuts its frames to the radius here (surface.Conn.ContentCorners),
@@ -172,7 +176,7 @@ func (e *engine) paint() {
 		e.snapNext = nil
 	}
 	e.text.EndFrame()
-	e.textGen = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+	e.textGen = e.glyphPositions()
 	e.textVer = [2]uint64{e.text.MaskAtlas.Version(), e.text.ColorAtlas.Version()}
 	e.theme0 = e.theme
 	e.cur, e.prev = prev, cur
@@ -1011,7 +1015,7 @@ func (p *Painter) paintStretchLayer(
 		return false
 	}
 	n := e.n(id)
-	atlases := [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+	atlases := e.glyphPositions()
 	redraw := !sl.drawn || sl.img == nil || sl.atlases != atlases || sl.w != w || sl.h != h ||
 		sl.x0 != x0 || sl.y0 != y0 || sl.scale != s || sl.sx != sx || sl.sy != sy || sl.theme != e.theme ||
 		n.dirty&(dirtyPaint|dirtyPaint<<16) != 0
@@ -1058,7 +1062,7 @@ func (p *Painter) paintStretchLayer(
 		sl.img.Changed()
 		p.s.Canvases = append(p.s.Canvases, sl.img)
 		sl.x0, sl.y0, sl.w, sl.h, sl.scale, sl.sx, sl.sy, sl.theme, sl.drawn = x0, y0, w, h, s, sx, sy, e.theme, true
-		sl.atlases = [2]uint64{e.text.MaskAtlas.Generation(), e.text.ColorAtlas.Generation()}
+		sl.atlases = e.glyphPositions()
 		e.stats.Layers++
 	}
 	p.xf = m.Pixels(s)
