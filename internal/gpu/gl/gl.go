@@ -112,6 +112,8 @@ type texture struct {
 	w, h      int
 	gen, ver  uint64
 	lastFrame uint64
+	// A still bitmap on WebGL. Do not keep the decoded image alive.
+	source weak.Pointer[scene.Image]
 }
 
 // canvasTexture is the texture a canvas (scene.NewCanvas) is drawn into,
@@ -644,6 +646,9 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 			return 0
 		}
 		t = &texture{tex: newTexture(glRGBA8, glRGBA, w, h, pix, w*4), w: w, h: h, ver: img.Version()}
+		if runtime.GOOS == "js" && s == nil {
+			t.source = weak.Make(img)
+		}
 		r.images[img.ID()] = t
 		img.Uploaded()
 	} else if t.w != w || t.h != h {
@@ -1150,6 +1155,31 @@ func (r *Renderer) drawCanvases(s *scene.Scene) (err error) {
 	return err
 }
 
+// reuseCanvas finds a framebuffer of the same size left by a departed
+// layer. EachCanvas visits inputs before their consumers, so protect every
+// texture already used this frame. drawBuilt clears the entire target.
+// Limit the search even on pages creating many canvases at once.
+func (r *Renderer) reuseCanvas(w, h int) *canvasTexture {
+	budget := 32
+	for id, t := range r.canvases {
+		if budget == 0 {
+			break
+		}
+		budget--
+		if t.lastFrame == r.frame || t.w != w || t.h != h || t.tex == 0 || t.fb == 0 {
+			continue
+		}
+		if prev := t.canvas.Value(); prev != nil && !prev.Transient {
+			continue
+		}
+		delete(r.canvases, id)
+		t.b.Release()
+		t.ver = 0
+		return t
+	}
+	return nil
+}
+
 func (r *Renderer) drawCanvas(c *scene.Image) error {
 	if c.W > r.maxSize || c.H > r.maxSize {
 		return nil
@@ -1159,11 +1189,17 @@ func (r *Renderer) drawCanvas(c *scene.Image) error {
 	}
 	t := r.canvases[c.ID()]
 	if t == nil {
-		t = &canvasTexture{canvas: weak.Make(c)}
+		if runtime.GOOS == "js" {
+			t = r.reuseCanvas(c.W, c.H)
+		}
+		if t == nil {
+			t = &canvasTexture{}
+		}
+		t.canvas = weak.Make(c)
 		r.canvases[c.ID()] = t
 	}
 	t.lastFrame = r.frame // drawn or shown: the sweep keeps a transient canvas's texture
-	if t.tex != 0 && t.w == c.W && t.h == c.H && t.ver == c.Version() {
+	if t.tex != 0 && t.w == c.W && t.h == c.H && t.ver != 0 && t.ver == c.Version() {
 		return nil
 	}
 	if t.tex == 0 || t.w != c.W || t.h != c.H {
@@ -1806,12 +1842,36 @@ func (r *Renderer) FrameInfo() string {
 	return r.b.Summary()
 }
 
+const imageAge = 240
+
+// WebGL uploads cross the JS boundary. Give live bitmaps a few more
+// page turns if the entire set of older textures fits. Fall back to the
+// normal sweep under pressure, independent of map iteration order.
+func (r *Renderer) imageAgeLimit() uint64 {
+	if runtime.GOOS != "js" {
+		return imageAge
+	}
+	const revisitAge = 3 * imageAge
+	left := int64(32 << 20)
+	for _, t := range r.images {
+		if age := r.frame - t.lastFrame; age > imageAge && age <= revisitAge && t.source.Value() != nil {
+			left -= int64(t.w) * int64(t.h) * 4
+			if left < 0 {
+				return imageAge
+			}
+		}
+	}
+	return revisitAge
+}
+
 // sweep frees the textures of images no frame drew for a while, and
 // those of canvases gone, or transient and not drawn this frame: render
 // calls it every 120 frames.
 func (r *Renderer) sweep() {
+	limit := r.imageAgeLimit()
 	for key, t := range r.images {
-		if r.frame-t.lastFrame > 240 {
+		age := r.frame - t.lastFrame
+		if age > limit || age > imageAge && t.source.Value() == nil {
 			glDeleteTextures(1, &t.tex)
 			if t.chroma != 0 {
 				glDeleteTextures(1, &t.chroma)
