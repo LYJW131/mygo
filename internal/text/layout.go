@@ -170,6 +170,14 @@ type Params struct {
 	// MaxLines cuts wraps as it would without it. It takes effect once
 	// System.UsePretty was called.
 	Pretty bool
+	// TrimStart trims the top of the first line to its Over edge, and
+	// TrimEnd the bottom of the last line to its Under edge, as CSS's
+	// text-box-trim and text-box-edge: the lines move up as much as the
+	// first loses, and the layout's Height is less by both. Their ink may
+	// reach past the box. They take effect once System.UseTextBoxTrim
+	// was called.
+	TrimStart, TrimEnd bool
+	Over, Under        Edge
 	// Spans styles runs of the text apart from Style, as EncodeSpans
 	// writes them.
 	Spans string
@@ -654,6 +662,9 @@ type System struct {
 	// UseTruncateStart was called, so that apps that only cut text at its
 	// end do not link it.
 	inside func(s *System, text []rune, spans []Span, start int, p Params, width float32, rtl bool) (shapedLine, bool)
+	// trim is trimBox once UseTextBoxTrim was called, so that apps that
+	// never trim the box of their text do not link it.
+	trim func(s *System, l *Layout, p Params, m lineMetrics)
 	// breakAll is breakAllLines once UseBreakAll was called, so that apps
 	// that never break lines between any graphemes do not link it.
 	breakAll func(s *System, text []rune, style Style, spans []Span, width, indent float32, rtl bool, hy *hyphens) []shapedLine
@@ -696,14 +707,16 @@ func hashParams(p *Params) uint64 {
 	h = (h ^ (uint64(math.Float32bits(p.Style.Size+0)) | uint64(math.Float32bits(p.Width+0))<<32)) * prime
 	h = (h ^ (uint64(p.Style.Weight) ^ uint64(p.MaxLines)<<16 ^ uint64(p.Align)<<32)) * prime
 	var flags uint64
-	for i, b := range [11]bool{
+	for i, b := range [13]bool{
 		p.Style.Italic, p.NoWrap, p.RTL, p.KeepSpaces, p.NoBreakWords,
 		p.Justify, p.Balance, p.Pretty, p.TruncateMiddle, p.TruncateStart, p.BreakAll,
+		p.TrimStart, p.TrimEnd,
 	} {
 		if b {
 			flags |= 1 << i
 		}
 	}
+	flags |= uint64(p.Over)<<16 | uint64(p.Under)<<24
 	h = (h ^ flags) * prime
 	if p.Style.LineHeight != 0 || p.Style.LetterSpacing != 0 || p.Style.TabSize != 0 || p.Indent != 0 {
 		h = (h ^ (uint64(math.Float32bits(p.Style.LineHeight+0)) | uint64(math.Float32bits(p.Style.LetterSpacing+0))<<32)) * prime
@@ -1104,6 +1117,15 @@ func (s *System) UsePretty() {
 	s.pretty = (*System).prettyLines
 }
 
+// UseTextBoxTrim lets layouts trim their first and last lines to the
+// edges of their fonts (Params.TrimStart, TrimEnd), which package ui
+// calls as a text or a text shaped to paint asks for it.
+func (s *System) UseTextBoxTrim() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.trim = (*System).trimBox
+}
+
 // UseBreakAll lets layouts break lines between any two graphemes
 // (Params.BreakAll), which package ui calls as an element or a
 // TextShape asks for it.
@@ -1321,7 +1343,8 @@ type heightMeasurer interface {
 // whole-line shaping without allocating lines or glyph slices. Returns (0, false)
 // when full LayoutFrom is needed.
 func (s *System) MeasureHeight(l *Layout, p Params) (float32, bool) {
-	if l == nil || p.Width <= 0 || p.NoWrap || p.MaxLines > 0 || p.Balance || p.Pretty || p.BreakAll || p.Indent > 0 || p.Spans != "" || p.After != "" {
+	if l == nil || p.Width <= 0 || p.NoWrap || p.MaxLines > 0 || p.Balance || p.Pretty || p.BreakAll || p.Indent > 0 || p.Spans != "" || p.After != "" ||
+		p.TrimStart || p.TrimEnd {
 		return 0, false
 	}
 	s.mu.Lock()
@@ -1437,7 +1460,7 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 			p.Text = strings.Clone(p.Text)
 		}
 		cloneParams(prev, &p)
-		c = s.layoutWithRunes(p, reuseRunes)
+		c = s.layoutWithRunes(p, reuseRunes, prev)
 		c.bytes = int32(layoutBytes(c))
 	}
 	c.layout.gen = uint32(s.gen)
@@ -1807,18 +1830,78 @@ func metricsOf(f *Font, style Style) lineMetrics {
 }
 
 func (s *System) layout(p Params) *cached {
-	return s.layoutWithRunes(p, nil)
+	return s.layoutWithRunes(p, nil, nil)
 }
 
-func (s *System) layoutWithRunes(p Params, runes []rune) *cached {
+func (s *System) layoutWithRunes(p Params, runes []rune, prev *Layout) *cached {
 	if runes == nil {
 		runes = []rune(p.Text)
 	}
 	c := &cached{layout: Layout{Params: p, Runes: runes}}
 	l := &c.layout
 	l.Lines = c.line[:0]
+	if runtime.GOOS == "windows" && prev != nil && prev.gen == uint32(s.gen) {
+		if keep := stableLines(prev, p, runes); keep > 0 {
+			l.Lines = make([]Line, keep, len(prev.Lines)+1)
+			copy(l.Lines, prev.Lines[:keep])
+			for i := range l.Lines {
+				l.Lines[i].caret = nil
+			}
+		}
+	}
 	s.populateLayout(l, p, runes, nil)
 	return c
+}
+
+// stableLines keeps whole lines before the last two in an appended
+// paragraph. Restart only at a word boundary or between Han characters.
+// Leave contextual scripts, multiple styles and paragraph-wide wrapping
+// to the normal full layout.
+func stableLines(prev *Layout, p Params, runes []rune) int {
+	q := prev.Params
+	if len(prev.Lines) < 5 || len(q.Text) >= len(p.Text) || p.Width <= 0 || p.NoWrap || p.RTL ||
+		p.MaxLines != 0 || p.Indent != 0 || p.Align != Start || p.Justify || p.Pretty ||
+		p.Balance || p.BreakAll || p.After != "" || !strings.HasPrefix(p.Text, q.Text) {
+		return 0
+	}
+	a, b := DecodeSpans(q.Spans), DecodeSpans(p.Spans)
+	if len(a) != 1 || len(b) != 1 || a[0].End != len(prev.Runes) ||
+		b[0].End != len(runes) || a[0].ObjectWidth != 0 || padded(a) {
+		return 0
+	}
+	a[0].End = b[0].End
+	q.Text, q.Spans = p.Text, p.Spans
+	if a[0] != b[0] || q != p {
+		return 0
+	}
+	han := func(r rune) bool { return r >= 0x4e00 && r <= 0x9fff }
+	// Mixed paragraphs have shorter shaping runs. Reserve reuse for
+	// long ones and restart inside a Han run to retain script context.
+	const minMixedRunes = 2048
+	var latin, chinese bool
+	for _, r := range runes {
+		switch {
+		case han(r), strings.ContainsRune("，。！？、：；", r):
+			chinese = true
+		case r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z':
+			latin = true
+		case r < ' ' || r > '~':
+			return 0
+		}
+		if latin && chinese && len(prev.Runes) < minMixedRunes {
+			return 0
+		}
+	}
+	for i := len(prev.Lines) - 2; i > 0; i-- {
+		at := prev.Lines[i].Start
+		if at <= 0 || at >= len(prev.Runes) || prev.Lines[i-1].End != at {
+			continue
+		}
+		if (!latin || !chinese) && runes[at-1] == ' ' || han(runes[at-1]) && han(runes[at]) {
+			return i
+		}
+	}
+	return 0
 }
 
 func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]Glyph) {
@@ -1838,7 +1921,12 @@ func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]G
 	// goesOn is set when the text's last line ends as wrapped before
 	// p.After.
 	goesOn := false
-	for start := 0; start <= len(runes); {
+	start := 0
+	if n := len(l.Lines); n > 0 {
+		last := l.Lines[n-1]
+		start, y = last.End, last.Y+last.Height
+	}
+	for start <= len(runes) {
 		end := start
 		for end < len(runes) && runes[end] != '\n' {
 			end++
@@ -1867,6 +1955,9 @@ func (s *System) populateLayout(l *Layout, p Params, runes []rune, glyphBuf *[]G
 		l.Width = max(l.Width, line.Width)
 	}
 	l.Height = y
+	if (p.TrimStart || p.TrimEnd) && s.trim != nil && len(l.Lines) > 0 {
+		s.trim(s, l, p, m)
+	}
 	// Align each line within the wrap width, or the longest line, the
 	// first beside its indent.
 	box := l.Width

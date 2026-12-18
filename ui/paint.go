@@ -185,6 +185,7 @@ func (e *engine) paint() {
 	// frame paints, which an idle window may not do for long. A layer of
 	// an element that left, as large as the window, goes with it.
 	prev.Reset(0, 0, scene.Color{})
+	e.painter = Painter{}
 }
 
 // Painter paints an element: what the engine paints of its style and
@@ -1650,11 +1651,14 @@ func shapeStyle(st cstyle, fam string, size float32) text.Style {
 // ShapeText lays it out at width: cut as a text of that style is, to its
 // MaxLines (one for SingleLine) with its Ellipsis, kept on its lines by
 // NoWrap.
-func shapeParams(s string, st cstyle, fam string, size, width float32) text.Params {
+func shapeParams(sys *text.System, s string, st cstyle, fam string, size, width float32) text.Params {
 	p := text.Params{Text: s, Style: shapeStyle(st, fam, size), Width: width,
 		NoWrap: st.NoWrap, MaxLines: st.MaxLines, Ellipsis: st.Ellipsis}
 	if st.SingleLine {
 		p.MaxLines = 1
+	}
+	if textBoxTrim(&p, st.TextBoxTrim, st.TextBoxEdge) {
+		useTextBoxTrim(sys)
 	}
 	return p
 }
@@ -1680,7 +1684,7 @@ func (c *Context) ShapeText(s string, attrs style.Attr, width float32) *TextLayo
 	if size == 0 {
 		size = e.theme.FontSize
 	}
-	return e.text.Layout(shapeParams(s, st, fam, size, width))
+	return e.text.Layout(shapeParams(e.text, s, st, fam, size, width))
 }
 
 // PrepareText rasterizes the glyphs of a short layout as for Painter.Text
@@ -1712,5 +1716,5 @@ func (c *Context) ShapeRichText(spans []Span, attrs style.Attr, width float32) *
 	if size == 0 {
 		size = e.theme.FontSize
 	}
-	return shapeRich(e.text, spans, shapeStyle(st, fam, size), TextShape{Width: width})
+	return shapeRich(e.text, spans, shapeStyle(st, fam, size), TextShape{Width: width, trim: st.TextBoxTrim, edges: st.TextBoxEdge})
 }
