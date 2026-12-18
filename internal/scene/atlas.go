@@ -166,6 +166,19 @@ func (a *Atlas) Put(x, y, w, h int, src []byte, stride int) {
 	}
 }
 
+// GrowKeepingMasks is Grow for preparation between frames. The last
+// picture can still be read until the next paint. Keep the occupied
+// part of its transient shelves at the same pixels until the next repack,
+// leaving their new right halves available for lasting allocations.
+func (a *Atlas) GrowKeepingMasks() bool {
+	if len(a.transient) != 0 && (a.W < MaxAtlasSize || a.H < MaxAtlasSize) {
+		a.shelves = append(a.shelves, a.transient...)
+		a.bottom = a.H
+		a.ResetTransient()
+	}
+	return a.Grow()
+}
+
 // Grow doubles the atlas up to MaxAtlasSize, keeping its lasting bitmaps
 // where they are; it frees the transient ones. It reports false when the
 // atlas is already at its largest.

@@ -3349,17 +3349,25 @@ func TestPrepareGlyphsKeepsLiveMasks(t *testing.T) {
 	if !mask.OK || s.TransientUses() == 0 {
 		t.Fatal("no transient mask")
 	}
-	v := s.MaskAtlas.Generation()
+	v := s.MaskAtlas.Placement()
 	line := Line{}
 	for i := 0; i < 460; i++ {
 		line.Glyphs = append(line.Glyphs, Glyph{Font: f, ID: uint32(i)})
 	}
 	s.Prepare(&Layout{Lines: []Line{line}}, 1, Flat)
-	if s.MaskAtlas.Generation() != v || s.Full() {
-		t.Errorf("preparation disturbed a live frame, generation %d to %d, full=%v", v, s.MaskAtlas.Generation(), s.Full())
+	if s.MaskAtlas.Placement() != v || s.Full() {
+		t.Errorf("preparation disturbed a live frame, placement %d to %d, full=%v", v, s.MaskAtlas.Placement(), s.Full())
 	}
 	if g := s.Mask(42, func() (int, int, []byte) { t.Fatal("transient mask missing"); return 0, 0, nil }); g != mask {
 		t.Errorf("mask moved from %v to %v", mask, g)
+	}
+	if got := s.maskPixel(mask); got != 'a' {
+		t.Errorf("mask pixels lost, first byte %d", got)
+	}
+	made := e.drawn
+	paintPage(s, f, 0, 460)
+	if n := e.drawn - made; n != 0 {
+		t.Errorf("the first visit had to rasterize %d glyphs despite preparation", n)
 	}
 }
 

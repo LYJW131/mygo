@@ -731,10 +731,9 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 		return x, y, true
 	}
 	if s.preparing {
-		// Grow keeps lasting glyphs in place, but discards transient
-		// masks. Never move a live frame or ask it to paint again for
-		// an optional hint. Only the coverage atlas has transient masks.
-		for (color || len(s.transient) == 0) && a.W < prepareEdge && a.H < prepareEdge && a.Grow() {
+		// The last display list can still be replayed before the next paint.
+		// Neither its glyphs nor its transient masks may move.
+		for a.W < prepareEdge && a.H < prepareEdge && a.GrowKeepingMasks() {
 			if x, y, ok := a.Alloc(w, h); ok {
 				return x, y, true
 			}
