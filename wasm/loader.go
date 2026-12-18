@@ -39,7 +39,8 @@ const helpers = `
     ctx.measureText(typeof text === "number" ? String.fromCodePoint(text) : text).width);
 
   // Mirror canvasEngine.glyph's padded ink box. Leave any resizing to Go.
-  install("text/glyphPixels.v1", (ctx, text, scale, dx) => {
+  function glyphPixels(ctx, text, scale, dx, bytes) {
+    if (typeof text === "number") text = String.fromCodePoint(text);
     const m = ctx.measureText(text);
     const left = Math.floor(dx - scale * m.actualBoundingBoxLeft) - 1;
     const top = Math.floor(-scale * m.actualBoundingBoxAscent) - 1;
@@ -50,7 +51,20 @@ const helpers = `
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.fillText(text, (dx - left) / scale, -top / scale);
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    return [left, top, w, h, ctx.getImageData(0, 0, w, h).data];
-  });
+    const data = ctx.getImageData(0, 0, w, h).data;
+    // A four-byte header and unmodified RGBA, in one copy to Go. An old
+    // app supplies no buffer. Unusual bearings keep the full precision.
+    if (bytes && left >= -128 && left < 128 && top >= -128 && top < 128) {
+      bytes[0] = left;
+      bytes[1] = top;
+      bytes[2] = w;
+      bytes[3] = h;
+      bytes.set(data, 4);
+      return 4 + data.length;
+    }
+    return [left, top, w, h, data];
+  }
+  install("text/glyphPixels.v1", glyphPixels);
+  install("text/glyphBytes.v1", glyphPixels);
 })();
 `

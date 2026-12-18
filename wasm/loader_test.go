@@ -86,3 +86,35 @@ func runLoader(t *testing.T, test string) {
 		t.Fatalf("run loader: %v\n%s", err, out)
 	}
 }
+
+// Bearings are signed bytes only on the packed path. The old loader's
+// array remains available to callers without a buffer or with distant ink.
+func TestLoaderGlyphBytes(t *testing.T) {
+	t.Parallel()
+	runLoader(t, `
+const assert = require("node:assert/strict");
+const render = Go[Symbol.for("github.com/egoist/mygo/text/glyphBytes.v1")];
+const bytes = new Uint8Array(4 + 4*64*64);
+const data = new Uint8ClampedArray(4*5*7);
+data.set([17,23,14,32],data.length-4);
+let left = -1;
+const ctx = {
+  measureText(text) {
+    assert.equal(text, "𠮷");
+    return {actualBoundingBoxLeft:-left-1, actualBoundingBoxRight:4+left,
+            actualBoundingBoxAscent:4, actualBoundingBoxDescent:1};
+  },
+  clearRect() {}, setTransform() {}, fillText() {},
+  getImageData() { return {data}; }
+};
+for (left of [-129,-128,-1,127,128]) {
+  const result = render(ctx,0x20bb7,1,0,bytes);
+  if (left < -128 || left > 127) {
+    assert.deepEqual(result,[left,-5,5,7,data]);
+  } else {
+    assert.equal(result,4+data.length);
+    assert.deepEqual(Array.from(bytes.subarray(0,result)),[left&255,251,5,7,...data]);
+  }
+}
+`)
+}

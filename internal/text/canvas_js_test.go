@@ -328,3 +328,36 @@ func TestCanvasMeasureWidth(t *testing.T) {
 		}
 	}
 }
+
+// The ink on the first and last rows can be one pixel wide. Transparent
+// margins and gaps are cropped without changing faint or colored edges.
+func TestCanvasBitmapInk(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		red, alpha byte
+		colored    bool
+	}{
+		{255, 32, false}, {105, 33, false}, {169, 255, false}, {104, 33, true}, {170, 255, true},
+	} {
+		var px [5 * 5 * 4]byte
+		copy(px[4*(1*5+3):], []byte{137, 137, 137, 1})
+		copy(px[4*(3*5+1):], []byte{c.red, 137, 137, c.alpha})
+		got := canvasBitmap(-4, -7, 5, 5, 137, px[:])
+		if got.left != -3 || got.top != -6 || got.w != 3 || got.h != 3 || got.color != c.colored {
+			t.Fatalf("red %d alpha %d: %+v", c.red, c.alpha, got)
+		}
+		want := []byte{0, 0, 1, 0, 0, 0, c.alpha, 0, 0}
+		if c.colored {
+			want = make([]byte, 3*3*4)
+			copy(want[8:], []byte{1, 1, 1, 1})
+			if c.alpha == 33 {
+				copy(want[24:], []byte{13, 18, 18, 33})
+			} else {
+				copy(want[24:], []byte{170, 137, 137, 255})
+			}
+		}
+		if !slices.Equal(got.pix, want) {
+			t.Errorf("red %d alpha %d: got %v, want %v", c.red, c.alpha, got.pix, want)
+		}
+	}
+}

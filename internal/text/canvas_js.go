@@ -36,7 +36,7 @@ type canvasEngine struct {
 	clusterEngine
 	canvas, ctx js.Value
 	// Optional single-call canvas helpers from wasm.Loader.
-	glyphPixels, measureWidth js.Value
+	glyphPixels, glyphBytes, measureWidth js.Value
 	// current is the context's font now, kerning its fontKerning and fill
 	// its fillStyle.
 	current, kerning, fill string
@@ -73,7 +73,12 @@ func newCanvas() *canvasEngine {
 			key := js.Global().Get("Symbol").Call("for", "github.com/egoist/mygo/text/"+name)
 			return js.Global().Get("Reflect").Call("get", goClass, key)
 		}
-		e.glyphPixels = helper("glyphPixels.v1")
+		e.glyphPixels = helper("glyphBytes.v1")
+		if e.glyphPixels.Type() == js.TypeFunction {
+			e.glyphBytes = js.Global().Get("Uint8Array").New(4 + 4*64*64)
+		} else {
+			e.glyphPixels = helper("glyphPixels.v1")
+		}
 		e.measureWidth = helper("measureWidth.v1")
 	}
 	doc := js.Global().Get("document")
@@ -250,8 +255,25 @@ func (e *canvasEngine) glyph(f *Font, id uint32, scale, dx float32, shade Shade,
 	// The helper fits the initial 64×64 canvas. Use the ordinary calls
 	// with a stock Go loader, and for glyphs that may require a resize.
 	if e.glyphPixels.Type() == js.TypeFunction {
-		if p := e.glyphPixels.Invoke(e.ctx, text, scale, dx); p.Type() == js.TypeObject {
-			return e.glyphBitmap(p.Index(0).Int(), p.Index(1).Int(), p.Index(2).Int(), p.Index(3).Int(), gray, p.Index(4))
+		var p js.Value
+		if e.glyphBytes.IsUndefined() {
+			p = e.glyphPixels.Invoke(e.ctx, text, scale, dx)
+		} else {
+			// As in measure, keep the BOM on the string path.
+			var arg any = text
+			if r, n := utf8.DecodeRuneInString(text); n > 0 && n == len(text) && r != '\uFEFF' {
+				arg = r
+			}
+			p = e.glyphPixels.Invoke(e.ctx, arg, scale, dx, e.glyphBytes)
+			if p.Type() == js.TypeNumber {
+				// Two signed bearings, width and height, then the canvas pixels.
+				px := e.readPixels(e.glyphBytes, p.Int())
+				return canvasBitmap(int(int8(px[0])), int(int8(px[1])), int(px[2]), int(px[3]), gray, px[4:])
+			}
+		}
+		if p.Type() == js.TypeObject {
+			w, h := p.Index(2).Int(), p.Index(3).Int()
+			return canvasBitmap(p.Index(0).Int(), p.Index(1).Int(), w, h, gray, e.readPixels(p.Index(4), 4*w*h))
 		}
 	}
 	m := e.ctx.Call("measureText", text)
@@ -286,24 +308,38 @@ func (e *canvasEngine) glyph(f *Font, id uint32, scale, dx float32, shade Shade,
 	e.ctx.Call("fillText", text, (float64(dx)-float64(left))/s, -float64(top)/s)
 	e.ctx.Call("setTransform", 1, 0, 0, 1, 0, 0)
 	data := e.ctx.Call("getImageData", 0, 0, w, h).Get("data")
-	return e.glyphBitmap(left, top, w, h, gray, data)
+	return canvasBitmap(left, top, w, h, gray, e.readPixels(data, 4*w*h))
 }
 
-func (e *canvasEngine) glyphBitmap(left, top, w, h int, gray uint8, data js.Value) bitmap {
-	n := 4 * w * h
+func (e *canvasEngine) readPixels(data js.Value, n int) []byte {
 	if cap(e.image) < n {
 		e.image = make([]byte, n)
 	}
 	px := e.image[:n]
 	js.CopyBytesToGo(px, data)
-	// The ink's box: measurements leave room around it.
+	return px
+}
+
+// canvasBitmap crops to the ink and converts the canvas's RGBA in place.
+// The engine may reuse this memory on the next glyph.
+func canvasBitmap(left, top, w, h int, gray uint8, px []byte) bitmap {
+	n := 4 * w * h
+	// Only the outermost ink of each row can change the bounds.
 	x0, y0, x1, y1 := w, h, 0, 0
 	for y := range h {
-		for x := range w {
-			if px[4*(y*w+x)+3] != 0 {
-				x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x+1), max(y1, y+1)
-			}
+		row := px[4*y*w : 4*(y+1)*w]
+		x := 0
+		for x < w && row[4*x+3] == 0 {
+			x++
 		}
+		if x == w {
+			continue
+		}
+		r := w
+		for r > x+1 && row[4*r-1] == 0 {
+			r--
+		}
+		x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, r), y+1
 	}
 	if x0 >= x1 {
 		return bitmap{}
@@ -329,17 +365,16 @@ func (e *canvasEngine) glyphBitmap(left, top, w, h int, gray uint8, data js.Valu
 	}
 	bm := bitmap{left: left, top: top, w: w, h: h, color: color}
 	if color {
-		bm.pix = make([]byte, n)
+		bm.pix = px
 		for i := 0; i < n; i += 4 {
 			al := uint16(px[i+3])
 			bm.pix[i] = uint8((uint16(px[i])*al + 127) / 255)
 			bm.pix[i+1] = uint8((uint16(px[i+1])*al + 127) / 255)
 			bm.pix[i+2] = uint8((uint16(px[i+2])*al + 127) / 255)
-			bm.pix[i+3] = px[i+3]
 		}
 		return bm
 	}
-	bm.pix = make([]byte, w*h)
+	bm.pix = px[:w*h]
 	for i := range w * h {
 		bm.pix[i] = px[4*i+3]
 	}
