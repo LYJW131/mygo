@@ -1584,3 +1584,115 @@ func TestImageLargerThanTextures(t *testing.T) {
 	r.maxTexture = 16
 	gputest.LargeImage(t, 64, render)
 }
+
+// Two independent scenes can have the same atlas size, generation and
+// version, yet carry different bitmaps at identical glyph coordinates.
+func TestAtlasSourceChange(t *testing.T) {
+	r, err := newRenderer()
+	if err != nil {
+		unavailable(t, err)
+	}
+	defer r.Release()
+	draw := func(v byte) []byte {
+		s := &scene.Scene{
+			Width: 32, Height: 16, Clear: scene.Color{R: 255, G: 255, B: 255, A: 255},
+			MaskAtlas: scene.NewAtlas(1, 16, 16), ColorAtlas: scene.NewAtlas(4, 16, 16),
+			Glyphs: []scene.Glyph{
+				{X: 2, Y: 2, W: 8, H: 8, UW: 8, VH: 8, Color: scene.Color{A: 255}},
+				{X: 18, Y: 2, W: 8, H: 8, UW: 8, VH: 8, Color: scene.Color{A: 255}, Colored: true},
+			},
+			Ops: []scene.Op{{Kind: scene.OpGlyphs, End: 2}},
+		}
+		s.MaskAtlas.Put(0, 0, 8, 8, bytes.Repeat([]byte{v}, 64), 8)
+		s.ColorAtlas.Put(0, 0, 8, 8, bytes.Repeat([]byte{0, 0, 0, v}, 64), 32)
+		return renderRaw(t, r, s, false)
+	}
+	empty, filled := draw(0), draw(255)
+	for _, x := range []int{6, 22} {
+		i := (6*32 + x) * 4
+		if empty[i] != 255 || filled[i] != 0 {
+			t.Errorf("glyph at x=%d: blue %d then %d, want white then black", x, empty[i], filled[i])
+		}
+	}
+}
+
+// Exercise the busy path deterministically, even when the GPU finishes
+// before the next frame is ready.
+func TestAtlasSpare(t *testing.T) {
+	r, err := newRenderer()
+	if err != nil {
+		unavailable(t, err)
+	}
+	defer r.Release()
+	pool(func() {
+		a := scene.NewAtlas(1, 16, 16)
+		check := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got [16 * 16]byte
+			msgGetBytes(r.mask.tex, sel("getBytes:bytesPerRow:fromRegion:mipmapLevel:"), unsafe.Pointer(&got[0]), 16, mtlRegion{W: 16, H: 16, D: 1}, 0)
+			if !bytes.Equal(got[:], a.Pix) {
+				t.Fatal("atlas missed an update while alternating textures")
+			}
+		}
+		current, spare := &r.mask, &r.spares[0]
+		check(r.frameAtlas(0, current, a, pixelFormatR8Unorm))
+		first := current.tex
+		// Sample status before commit so even a fast GPU has a pending
+		// reader. Submit before any assertion or path that might wait.
+		if err := r.initGPU(); err != nil {
+			t.Fatal(err)
+		}
+		cb := newCommandBuffer(r.queue)
+		if cb == 0 {
+			t.Fatal("no command buffer")
+		}
+		r.track(cb)
+		busy := r.atlasBusy(first)
+		send(cb, "commit")
+		send(cb, "waitUntilCompleted")
+		if !busy || r.atlasBusy(first) {
+			t.Fatal("atlas reader did not follow command buffer status")
+		}
+		// Failure to allocate the spare must drain the reader and preserve
+		// the usable texture.
+		a.Put(1, 1, 1, 1, []byte{1}, 1)
+		device := r.device
+		r.device = 0
+		err := r.updateBusyAtlas(current, spare, a, pixelFormatR8Unorm)
+		r.device = device
+		check(err)
+		if r.inflight[0] != 0 || r.readers[0] != ([2]id{}) {
+			t.Fatal("fallback left its reader in flight")
+		}
+		if current.tex != first || spare.tex != 0 {
+			t.Fatal("failed spare allocation lost the original texture")
+		}
+		for i := 2; i <= 4; i++ {
+			a.Put(i, i, 1, 1, []byte{byte(i)}, 1)
+			old := current.tex
+			check(r.updateBusyAtlas(current, spare, a, pixelFormatR8Unorm))
+			if spare.tex != old || current.tex == old || (i == 3 && current.tex != first) {
+				t.Fatal("busy texture was overwritten or spare not reused")
+			}
+			// No glyph changes between two writes.
+			check(r.frameAtlas(0, current, a, pixelFormatR8Unorm))
+			if spare.tex != old {
+				t.Fatal("unchanged frame rotated atlas")
+			}
+		}
+		a.Reset()
+		check(r.frameAtlas(0, current, a, pixelFormatR8Unorm))
+		if spare.tex != 0 {
+			t.Fatal("reset kept an obsolete spare")
+		}
+		a.Put(5, 5, 1, 1, []byte{5}, 1)
+		check(r.updateBusyAtlas(current, spare, a, pixelFormatR8Unorm))
+		r.releaseTextures()
+		if current.tex != 0 || spare.tex != 0 || r.atlases[0] != nil {
+			t.Fatal("idle trim retained atlas resources")
+		}
+	})
+}
