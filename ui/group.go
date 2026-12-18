@@ -97,6 +97,11 @@ func (p *Painter) flatten(id nodeID, st *effectState) {
 		st.drawn = false
 		p.e.forgetPaint(id)
 	}
+	// A group that became opaque can outlive its layer. Let the
+	// renderer sweep the unused texture without waiting for GC.
+	if st.img != nil {
+		st.img.Transient = true
+	}
 	st.img, st.bmp = nil, nil
 }
 

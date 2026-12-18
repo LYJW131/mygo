@@ -137,8 +137,15 @@ func TestOpacityGroupComesBack(t *testing.T) {
 		})
 	}, 100, 100)
 	nearPixel(t, tt.Image(), 70, 30, [3]int{255, 127, 127})
+	if len(tt.scene().Canvases) != 1 || tt.scene().Canvases[0].Transient {
+		t.Fatal("expected a kept layer while the group is faded")
+	}
+	layer := tt.scene().Canvases[0]
 	faded.Set(false)
 	tt.Frame()
+	if !layer.Transient {
+		t.Error("the opaque group did not let go of its layer")
+	}
 	nearPixel(t, tt.Image(), 70, 30, [3]int{255, 0, 0})
 	label.Set("b")
 	tt.Frame()
