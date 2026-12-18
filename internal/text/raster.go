@@ -305,14 +305,13 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 func (s *System) Prepare(l *Layout, scale float32, shade Shade) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.preparing = true
+	s.preparing, s.prepareFull = true, false
 	defer func() { s.preparing = false }()
-	failed := s.failed
 	for i := range l.Lines {
 		for _, g := range l.Lines[i].Glyphs {
 			if !g.Object {
 				s.glyphLocked(g.Font, g.ID, scale, g.X*scale, shade, false, true, 0, 0, nil)
-				if s.failed != failed {
+				if s.prepareFull {
 					return
 				}
 			}
@@ -617,7 +616,7 @@ func (s *System) rasterize(key glyphKey, scale, dx float32, hint bool) GlyphImag
 		// The next paint needs the same pixels, but the engine may
 		// reuse them on its next call. Bound both the copies and the
 		// number of keys, even for a frame that never fits.
-		if !cached && len(s.retryGlyphs) < 1024 && len(b.pix) <= 512<<10-s.retryBytes {
+		if !s.preparing && !cached && len(s.retryGlyphs) < 1024 && len(b.pix) <= 512<<10-s.retryBytes {
 			if s.retryGlyphs == nil {
 				s.retryGlyphs = make(map[glyphKey]bitmap)
 			}
@@ -737,6 +736,9 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 				return x, y, true
 			}
 		}
+		// An emoji missing from the color atlas says nothing about
+		// room for the rest of a line in the coverage atlas.
+		s.prepareFull = !color
 		s.failed++
 		return 0, 0, false
 	}

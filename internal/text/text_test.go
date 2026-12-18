@@ -3414,3 +3414,30 @@ func TestSingleLineHangingWhitespace(t *testing.T) {
 		t.Fatalf("at width %g, truncated %v, want %v", p.Width, got.Truncated, want.Truncated)
 	}
 }
+
+type mixedHintEngine struct{ squareEngine }
+
+func (e *mixedHintEngine) glyph(f *Font, id uint32, scale, dx float32, shade Shade, hint bool) bitmap {
+	e.color = id < 3
+	if id == 3 {
+		return bitmap{w: 1024, h: 4, pix: make([]byte, 4096)}
+	}
+	return e.squareEngine.glyph(f, id, scale, dx, shade, hint)
+}
+
+func TestPreparePastColorOrOversizedGlyph(t *testing.T) {
+	s := newSystem()
+	e := &mixedHintEngine{}
+	s.eng = e
+	s.subpixel = false
+	f := e.font(Style{})
+	line := Line{Glyphs: []Glyph{{Font: f, ID: 1}, {Font: f, ID: 2}, {Font: f, ID: 3}, {Font: f, ID: 4}}}
+	s.Prepare(&Layout{Lines: []Line{line}}, 1, Flat)
+	if s.retryBytes != 0 || s.Full() {
+		t.Errorf("optional preparation requested repaint or saved %d bytes for retries", s.retryBytes)
+	}
+	before := e.drawn
+	if g := s.Glyph(f, 4, 1, 0, Flat, false, true); !g.OK || e.drawn != before {
+		t.Errorf("missed the ordinary glyph after an uncacheable bitmap")
+	}
+}
