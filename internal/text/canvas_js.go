@@ -34,6 +34,8 @@ func newEngine() engine {
 type canvasEngine struct {
 	clusterEngine
 	canvas, ctx js.Value
+	// glyphPixels is the optional single-call rasterizer in wasm.Loader.
+	glyphPixels js.Value
 	// current is the context's font now, kerning its fontKerning and fill
 	// its fillStyle.
 	current, kerning, fill string
@@ -65,6 +67,10 @@ type canvasFont struct {
 func newCanvas() *canvasEngine {
 	e := &canvasEngine{fonts: map[string]*Font{}, widths: map[wordKey]float32{}}
 	e.clusterEngine.init(e)
+	if goClass := js.Global().Get("Go"); goClass.Type() == js.TypeFunction {
+		key := js.Global().Get("Symbol").Call("for", "github.com/egoist/mygo/text/glyphPixels.v1")
+		e.glyphPixels = js.Global().Get("Reflect").Call("get", goClass, key)
+	}
 	doc := js.Global().Get("document")
 	if doc.IsUndefined() {
 		e.canvas = js.Global().Get("OffscreenCanvas").New(64, 64)
@@ -217,6 +223,21 @@ func (e *canvasEngine) glyph(f *Font, id uint32, scale, dx float32, shade Shade,
 	// (SF Pro Display rather than Text), whose glyphs the advances measured
 	// do not fit, as pages draw at the CSS size, scaled.
 	e.setFont(f.data.(*canvasFont).css)
+	gray := shadeGray[0]
+	if int(shade) < len(shadeGray) {
+		gray = shadeGray[shade]
+	}
+	if fill := "rgb(" + strconv.Itoa(int(gray)) + "," + strconv.Itoa(int(gray)) + "," + strconv.Itoa(int(gray)) + ")"; fill != e.fill {
+		e.fill = fill
+		e.ctx.Set("fillStyle", fill)
+	}
+	// The helper fits the initial 64×64 canvas. Use the ordinary calls
+	// with a stock Go loader, and for glyphs that may require a resize.
+	if e.glyphPixels.Type() == js.TypeFunction {
+		if p := e.glyphPixels.Invoke(e.ctx, text, scale, dx); p.Type() == js.TypeObject {
+			return e.glyphBitmap(p.Index(0).Int(), p.Index(1).Int(), p.Index(2).Int(), p.Index(3).Int(), gray, p.Index(4))
+		}
+	}
 	m := e.ctx.Call("measureText", text)
 	s := float64(scale)
 	l, r := s*m.Get("actualBoundingBoxLeft").Float(), s*m.Get("actualBoundingBoxRight").Float()
@@ -242,21 +263,17 @@ func (e *canvasEngine) glyph(f *Font, id uint32, scale, dx float32, shade Shade,
 		}
 		e.ctx.Set("textBaseline", "alphabetic")
 		e.ctx.Set("textAlign", "left")
-		e.fill = ""
-	}
-	gray := shadeGray[0]
-	if int(shade) < len(shadeGray) {
-		gray = shadeGray[shade]
-	}
-	if fill := "rgb(" + strconv.Itoa(int(gray)) + "," + strconv.Itoa(int(gray)) + "," + strconv.Itoa(int(gray)) + ")"; fill != e.fill {
-		e.fill = fill
-		e.ctx.Set("fillStyle", fill)
+		e.ctx.Set("fillStyle", e.fill)
 	}
 	e.ctx.Call("clearRect", 0, 0, w, h)
 	e.ctx.Call("setTransform", s, 0, 0, s, 0, 0)
 	e.ctx.Call("fillText", text, (float64(dx)-float64(left))/s, -float64(top)/s)
 	e.ctx.Call("setTransform", 1, 0, 0, 1, 0, 0)
 	data := e.ctx.Call("getImageData", 0, 0, w, h).Get("data")
+	return e.glyphBitmap(left, top, w, h, gray, data)
+}
+
+func (e *canvasEngine) glyphBitmap(left, top, w, h int, gray uint8, data js.Value) bitmap {
 	n := 4 * w * h
 	if cap(e.image) < n {
 		e.image = make([]byte, n)

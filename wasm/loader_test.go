@@ -11,6 +11,43 @@ import (
 // and byte offsets, including when the same loader starts a second canvas.
 func TestLoaderInstancePointers(t *testing.T) {
 	t.Parallel()
+	runLoader(t, `
+const assert = require("node:assert/strict");
+const bind = Go[Symbol.for("github.com/egoist/mygo/gl/instancePointers.v1")];
+for (const start of [224, 0]) {
+  const actual = [];
+  const gl = { FLOAT: 5126, vertexAttribPointer(...args) { actual.push(args); } };
+  bind(gl, 14, start);
+  assert.deepEqual(actual, Array.from({length:14}, (_,i) => [i,4,5126,false,224,start + 16*i]));
+}
+`)
+}
+
+// Negative bearings, a fractional origin and a scaled em must all be
+// included in the padded box. Only Go grows the underlying canvas.
+func TestLoaderGlyphPixels(t *testing.T) {
+	t.Parallel()
+	runLoader(t, `
+const assert = require("node:assert/strict");
+const pixels = Go[Symbol.for("github.com/egoist/mygo/text/glyphPixels.v1")];
+let scale = 1;
+const ctx = {
+  measureText() {
+    return {actualBoundingBoxLeft:1.5, actualBoundingBoxRight:6,
+            actualBoundingBoxAscent:8.25, actualBoundingBoxDescent:2};
+  },
+  clearRect(x,y,w,h) { assert.deepEqual([x,y,w,h],[0,0,18,23]); },
+  setTransform(s) { scale = s; },
+  fillText(text,x,y) { assert.deepEqual([text,scale,x,y],["f",2,2.125,9]); },
+  getImageData(x,y,w,h) { assert.deepEqual([x,y,w,h,scale],[0,0,18,23,1]); return {data:42}; }
+};
+assert.deepEqual(pixels(ctx,"f",2,.25), [-4,-18,18,23,42]);
+assert.equal(pixels(ctx,"f",10,.25), null);
+`)
+}
+
+func runLoader(t *testing.T, test string) {
+	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("test needs Node.js")
@@ -27,16 +64,6 @@ func TestLoaderInstancePointers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const test = `
-const assert = require("node:assert/strict");
-const bind = Go[Symbol.for("github.com/egoist/mygo/gl/instancePointers.v1")];
-for (const start of [224, 0]) {
-  const actual = [];
-  const gl = { FLOAT: 5126, vertexAttribPointer(...args) { actual.push(args); } };
-  bind(gl, 14, start);
-  assert.deepEqual(actual, Array.from({length:14}, (_,i) => [i,4,5126,false,224,start + 16*i]));
-}
-`
 	if out, err := exec.Command(node, "--disallow-code-generation-from-strings", "-e", string(loader)+test).CombinedOutput(); err != nil {
 		t.Fatalf("run loader: %v\n%s", err, out)
 	}

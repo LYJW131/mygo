@@ -279,3 +279,29 @@ func TestCanvasWidthBudget(t *testing.T) {
 		t.Fatalf("kept %d widths after reaching the limit", len(e.widths))
 	}
 }
+
+// Exercise both loaders with the same browser and fonts. A large glyph
+// grows the canvas between two ordinary ones, resetting its drawing state.
+func TestCanvasGlyphPixels(t *testing.T) {
+	if js.Global().Get("document").IsUndefined() && js.Global().Get("OffscreenCanvas").IsUndefined() {
+		t.Skip("needs a browser canvas")
+	}
+	fast, plain := newCanvas(), newCanvas()
+	if fast.glyphPixels.Type() != js.TypeFunction {
+		t.Skip("needs the MyGo loader")
+	}
+	plain.glyphPixels = js.Undefined()
+	for _, scale := range []float32{1, 1.25, 1.5, 2, 8, 2} {
+		for i, text := range []string{"j", "旅", "🙂", "A\u0308", "مرحبا"} {
+			draw := func(e *canvasEngine) bitmap {
+				f := e.font(Style{Size: 19, Italic: i == 0})
+				e.measure(f, text, i%2 == 0)
+				return e.glyph(f, e.glyphID(text, textRun{}), scale, .25, Shade(i), false)
+			}
+			got, want := draw(fast), draw(plain)
+			if got.left != want.left || got.top != want.top || got.w != want.w || got.h != want.h || got.color != want.color || !slices.Equal(got.pix, want.pix) {
+				t.Fatalf("%q at scale %g: loader changed the glyph", text, scale)
+			}
+		}
+	}
+}
