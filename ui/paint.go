@@ -1691,13 +1691,7 @@ func (c *Context) PrepareText(l *TextLayout, ink style.Color) {
 	e := c.e
 	ink = e.theme.Resolve(ink)
 	shade := text.ShadeOf(ink.R, ink.G, ink.B)
-	for _, line := range l.Lines {
-		for _, g := range line.Glyphs {
-			if !g.Object {
-				e.text.Glyph(g.Font, g.ID, e.scale, g.X*e.scale, shade, false, true)
-			}
-		}
-	}
+	e.text.Prepare(l, e.scale, shade)
 }
 
 // ShapeRichText lays spans out as a RichText of the window shows them,

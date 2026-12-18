@@ -3315,6 +3315,54 @@ func TestSpanMargin(t *testing.T) {
 	moves("right to left", rtl, rtlPlain, map[int]float32{11: 0, 8: 0, 5: 0, 4: m, 0: m})
 }
 
+// Preparing several lines before opening a page can fill the initial atlas.
+// The first frame showing them should reuse the masks made in idle time.
+func TestPreparePageGlyphs(t *testing.T) {
+	s := newSystem()
+	e := &squareEngine{}
+	s.eng = e
+	f := e.font(Style{})
+	for first := 0; first < 500; first += 20 {
+		var l Layout
+		l.Lines = make([]Line, 1)
+		for j := first; j < first+20; j++ {
+			l.Lines[0].Glyphs = append(l.Lines[0].Glyphs, Glyph{Font: f, ID: uint32(j)})
+		}
+		s.Prepare(&l, 1, Flat)
+	}
+	made := e.drawn
+	paintPage(s, f, 0, 500)
+	if n := e.drawn - made; n != 0 {
+		t.Errorf("showing a prepared page rasterized %d glyphs again", n)
+	}
+}
+
+// Preparing more text is a hint: it must not repack a live frame, erase
+// its transient masks or force the next paint to make room for the hint.
+func TestPrepareGlyphsKeepsLiveMasks(t *testing.T) {
+	s := newSystem()
+	e := &squareEngine{}
+	s.eng = e
+	f := e.font(Style{})
+	s.BeginFrame()
+	mask := s.Mask(42, func() (int, int, []byte) { return 5, 5, []byte("abcdefghijklmnopqrstuvwxy") })
+	if !mask.OK || s.TransientUses() == 0 {
+		t.Fatal("no transient mask")
+	}
+	v := s.MaskAtlas.Generation()
+	line := Line{}
+	for i := 0; i < 460; i++ {
+		line.Glyphs = append(line.Glyphs, Glyph{Font: f, ID: uint32(i)})
+	}
+	s.Prepare(&Layout{Lines: []Line{line}}, 1, Flat)
+	if s.MaskAtlas.Generation() != v || s.Full() {
+		t.Errorf("preparation disturbed a live frame, generation %d to %d, full=%v", v, s.MaskAtlas.Generation(), s.Full())
+	}
+	if g := s.Mask(42, func() (int, int, []byte) { t.Fatal("transient mask missing"); return 0, 0, nil }); g != mask {
+		t.Errorf("mask moved from %v to %v", mask, g)
+	}
+}
+
 // The ellipsis is width-dependent. In either direction along the
 // widths, compare reusing the last label with laying it out anew.
 func TestResizeSingleLineThroughEllipsis(t *testing.T) {
@@ -3330,5 +3378,25 @@ func TestResizeSingleLineThroughEllipsis(t *testing.T) {
 			}
 			prior = got
 		}
+	}
+}
+
+func TestPreparationStopsAtCapacity(t *testing.T) {
+	s := newSystem()
+	e := &squareEngine{}
+	s.eng = e
+	f := e.font(Style{})
+	line := Line{}
+	for i := 0; i < 10000; i++ {
+		line.Glyphs = append(line.Glyphs, Glyph{Font: f, ID: uint32(i)})
+	}
+	s.Prepare(&Layout{Lines: []Line{line}}, 1, Flat)
+	if size := len(s.MaskAtlas.Pix); size > 1<<20 || s.Full() || e.drawn >= len(line.Glyphs) {
+		t.Errorf("large hint used %d bytes, full=%v, rasterized %d glyphs", size, s.Full(), e.drawn)
+	}
+	s.BeginFrame()
+	s.Glyph(f, 9999, 1, 0, Flat, false, true)
+	if !s.Full() {
+		t.Error("a real frame with a missing glyph must still report its overflow")
 	}
 }

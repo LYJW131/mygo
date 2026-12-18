@@ -299,6 +299,27 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 	}
 }
 
+// Prepare caches the glyphs of a layout at the origin. A full atlas
+// can otherwise drop most of a run prepared outside the paint loop:
+// no frame sees the overflow and calls MakeRoom for it.
+func (s *System) Prepare(l *Layout, scale float32, shade Shade) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.preparing = true
+	defer func() { s.preparing = false }()
+	failed := s.failed
+	for i := range l.Lines {
+		for _, g := range l.Lines[i].Glyphs {
+			if !g.Object {
+				s.glyphLocked(g.Font, g.ID, scale, g.X*scale, shade, false, true, 0, 0, nil)
+				if s.failed != failed {
+					return
+				}
+			}
+		}
+	}
+}
+
 // Glyph rasterizes glyph id of a font at scale pixels per DIP whose pen
 // is x device pixels from the left, for text of a shade, placed as the
 // system's text stack places glyphs: at one of the positions within a
@@ -379,6 +400,9 @@ func (s *System) glyphMiss(fe *glyphFastEntry, key glyphKey, scale float32, q, n
 		if s.failed == failed { // not left out of a full atlas
 			s.glyphs[key] = e
 		} else {
+			if s.preparing {
+				return g
+			}
 			if s.outGlyphs == nil {
 				s.outGlyphs = map[glyphKey]struct{}{}
 			}
@@ -500,6 +524,7 @@ func (s *System) Origin(f *Font, scale, x float32, opaque bool) float32 {
 // place returns where the system's text stack draws a glyph of f whose pen
 // is at x: at position q of the n within a pixel, carry pixels right of
 // the pixel x is in.
+//
 //go:noinline
 func (s *System) place(f *Font, scale float32, subpixel bool, x float32) (q, n int, carry float32) {
 	return s.placeScaled(f, uint32(scale*256+0.5), scale, subpixel, x)
@@ -677,6 +702,12 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 	if color {
 		a = s.ColorAtlas
 	}
+	// Never enlarge even a brand new atlas for a single oversized hint.
+	const prepareEdge = 1024
+	if s.preparing && (w >= prepareEdge || h >= prepareEdge) {
+		s.failed++
+		return 0, 0, false
+	}
 	// The first bitmap can size an empty atlas without invalidating any
 	// glyphs already painted. In particular, the color atlas starts with
 	// one transparent texel and needs no repaint to show its first emoji.
@@ -696,6 +727,18 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 	}
 	if x, y, ok := a.Alloc(w, h); ok {
 		return x, y, true
+	}
+	if s.preparing {
+		// Grow keeps lasting glyphs in place, but discards transient
+		// masks. Never move a live frame or ask it to paint again for
+		// an optional hint. Keep the coverage atlas within 1 MiB.
+		for !color && len(s.transient) == 0 && a.W < prepareEdge && a.H < prepareEdge && a.Grow() {
+			if x, y, ok := a.Alloc(w, h); ok {
+				return x, y, true
+			}
+		}
+		s.failed++
+		return 0, 0, false
 	}
 	s.leftOut(color, w, h)
 	s.glyphsOut = s.glyphsOut || !color

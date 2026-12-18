@@ -612,8 +612,9 @@ type System struct {
 	want [2]int
 	// wantSize is the largest bitmap left out of each atlas, including
 	// padding: area alone does not tell whether a long, thin mask fits.
-	wantSize [2]image.Point
-	failed   int
+	wantSize  [2]image.Point
+	failed    int
+	preparing bool // reserving glyphs between frames, not painting a scene
 	// outGlyphs, outRuns and outMasks are what the atlases left out since they
 	// last could have room: a glyph a frame draws a thousand times counts
 	// once in want, which sizes the atlas, and is rasterized once.
