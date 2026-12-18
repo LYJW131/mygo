@@ -3427,6 +3427,13 @@ func (e *mixedHintEngine) glyph(f *Font, id uint32, scale, dx float32, shade Sha
 
 func TestPreparePastColorOrOversizedGlyph(t *testing.T) {
 	s := newSystem()
+	// Even a full color atlas must not stop later coverage glyphs.
+	s.ColorAtlas = scene.NewAtlas(4, 256, 256)
+	x, y, ok := s.ColorAtlas.Alloc(255, 255)
+	if !ok {
+		t.Fatal("could not reserve the color atlas")
+	}
+	s.ColorAtlas.Put(x, y, 1, 1, []byte{0, 0, 0, 255}, 4)
 	e := &mixedHintEngine{}
 	s.eng = e
 	s.subpixel = false
@@ -3439,5 +3446,31 @@ func TestPreparePastColorOrOversizedGlyph(t *testing.T) {
 	before := e.drawn
 	if g := s.Glyph(f, 4, 1, 0, Flat, false, true); !g.OK || e.drawn != before {
 		t.Errorf("missed the ordinary glyph after an uncacheable bitmap")
+	}
+}
+
+// A playlist can introduce several different emoji at once. Their atlas
+// starts with one transparent pixel, independently of the coverage atlas.
+func TestPrepareSeveralColorGlyphs(t *testing.T) {
+	t.Parallel()
+	s := newSystem()
+	e := &squareEngine{color: true}
+	s.eng = e
+	s.subpixel = false
+	f := e.font(Style{})
+	var line Line
+	for id := uint32(1); id < 10; id++ {
+		line.Glyphs = append(line.Glyphs, Glyph{Font: f, ID: id})
+	}
+	s.Prepare(&Layout{Lines: []Line{line}}, 1, Flat)
+	before := e.drawn
+	s.BeginFrame()
+	for _, g := range line.Glyphs {
+		if i := s.Glyph(f, g.ID, 1, 0, Flat, false, true); !i.OK || !i.inColor() {
+			t.Errorf("color glyph %d missing after preparation", g.ID)
+		}
+	}
+	if s.Full() || before != e.drawn {
+		t.Errorf("needed %d more draws, full %t", e.drawn-before, s.Full())
 	}
 }

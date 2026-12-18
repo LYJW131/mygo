@@ -702,7 +702,10 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 		a = s.ColorAtlas
 	}
 	// Never enlarge even a brand new atlas for a single oversized hint.
-	const prepareEdge = 1024
+	prepareEdge := 1024 // 1 MiB for coverage
+	if color {
+		prepareEdge = 256 // 256 KiB for an occasional line of emoji
+	}
 	if s.preparing && (w >= prepareEdge || h >= prepareEdge) {
 		s.failed++
 		return 0, 0, false
@@ -730,8 +733,8 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 	if s.preparing {
 		// Grow keeps lasting glyphs in place, but discards transient
 		// masks. Never move a live frame or ask it to paint again for
-		// an optional hint. Keep the coverage atlas within 1 MiB.
-		for !color && len(s.transient) == 0 && a.W < prepareEdge && a.H < prepareEdge && a.Grow() {
+		// an optional hint. Only the coverage atlas has transient masks.
+		for (color || len(s.transient) == 0) && a.W < prepareEdge && a.H < prepareEdge && a.Grow() {
 			if x, y, ok := a.Alloc(w, h); ok {
 				return x, y, true
 			}
