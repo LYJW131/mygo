@@ -545,6 +545,7 @@ func (p *Painter) copyLayer(st *effectState) *effectState {
 		c = &effectState{}
 		p.copies[st] = c
 	}
+	c.stale = c.stale || st.stale
 	c.fx, c.cache, c.slide, c.freeze, c.blur, c.group = st.fx, st.cache, st.slide, st.freeze, st.blur, st.group
 	return c
 }

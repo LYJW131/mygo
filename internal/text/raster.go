@@ -500,7 +500,6 @@ func (s *System) Origin(f *Font, scale, x float32, opaque bool) float32 {
 // place returns where the system's text stack draws a glyph of f whose pen
 // is at x: at position q of the n within a pixel, carry pixels right of
 // the pixel x is in.
-//
 //go:noinline
 func (s *System) place(f *Font, scale float32, subpixel bool, x float32) (q, n int, carry float32) {
 	return s.placeScaled(f, uint32(scale*256+0.5), scale, subpixel, x)
@@ -578,7 +577,7 @@ func (s *System) clearRetryGlyphs() {
 func (s *System) rasterize(key glyphKey, scale, dx float32, hint bool) GlyphImage {
 	var b bitmap
 	var cached bool
-	if s.retryGlyphs != nil {
+	if s.rooms != 0 {
 		b, cached = s.retryGlyphs[key]
 	}
 	if !cached {
@@ -590,16 +589,16 @@ func (s *System) rasterize(key glyphKey, scale, dx float32, hint bool) GlyphImag
 	inColor := b.color || b.subpixel
 	x, y, ok := s.alloc(inColor, b.w, b.h)
 	if !ok {
-		// Repainting after MakeRoom must ask for this glyph again. The
-		// platform may reuse b.pix on the next call. Bound both the
-		// pixel copies and the map even when a page never fits.
+		// The next paint needs the same pixels, but the engine may
+		// reuse them on its next call. Bound both the copies and the
+		// number of keys, even for a frame that never fits.
 		if !cached && len(s.retryGlyphs) < 1024 && len(b.pix) <= 512<<10-s.retryBytes {
 			if s.retryGlyphs == nil {
 				s.retryGlyphs = make(map[glyphKey]bitmap)
 			}
 			b.pix = slices.Clone(b.pix)
-			s.retryBytes += len(b.pix)
 			s.retryGlyphs[key] = b
+			s.retryBytes += len(b.pix)
 		}
 		return GlyphImage{}
 	}

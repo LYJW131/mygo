@@ -2,6 +2,7 @@ package text
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 	"syscall/js"
 	"testing"
@@ -149,35 +150,6 @@ func TestCanvasBreakAll(t *testing.T) {
 	checkLines(t, l)
 }
 
-// Different labels sharing a prefix or a character should not have to
-// cross into JavaScript to measure it a second time. A change of font
-// or kerning, or a newly loaded face, may give it a different width.
-func TestCanvasSharedMeasurements(t *testing.T) {
-	fakeCanvas(t)
-	e := newCanvas()
-	f := e.font(Style{Size: 12})
-	large := e.font(Style{Size: 20})
-	calls := 0
-	measure := js.FuncOf(func(js.Value, []js.Value) any {
-		calls++
-		return map[string]any{"width": calls}
-	})
-	defer measure.Release()
-	e.ctx.Set("measureText", measure)
-	width := e.measure(f, "资料", false)
-	e.measure(f, "库", false)
-	if got := e.measure(f, "资料", false); got != width {
-		t.Errorf("same prefix measured twice: %g then %g", width, got)
-	}
-	if e.measure(large, "资料", false) == width || e.measure(f, "资料", true) == width {
-		t.Error("reused a width from a different font or kerning")
-	}
-	e.forgetFonts()
-	if e.measure(f, "资料", false) == width {
-		t.Error("kept a width after forgetting fonts")
-	}
-}
-
 // An enlarged glyph grows the scratch canvas. Resizing resets the canvas
 // state, including fontKerning. The next measurement must still honor
 // the requested kerning even if it matches the previous setting.
@@ -221,5 +193,89 @@ func TestCanvasKerningAfterResize(t *testing.T) {
 	e.measure(f, "TA", true)
 	if got := e.ctx.Get("fontKerning").String(); got != "none" {
 		t.Fatalf("next measurement after resize used %q kerning", got)
+	}
+}
+
+// Two words with a common prefix still have different pen positions.
+// Compare them with the context's own measurements, counting only the
+// calls made by the engine.
+func TestCanvasSharedWidths(t *testing.T) {
+	fakeCanvas(t)
+	e := newCanvas()
+	f := e.font(Style{Size: 24})
+	ctx := e.ctx
+	original := ctx.Get("measureText")
+	calls := 0
+	measure := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		calls++
+		return original.Call("call", ctx, args[0])
+	})
+	defer measure.Release()
+	ctx.Set("measureText", measure)
+	width := func(text string) float32 {
+		return float32(original.Call("call", ctx, text).Get("width").Float())
+	}
+	for _, word := range []string{"AVA", "AVB"} {
+		c := e.measureClusters(nil, []rune(word), []int{0, 1, 2, 3}, f, 0, false, 0)
+		x := width("AV") - width("V")
+		y := width(word) - width(word[2:])
+		if c[0].advance != x || c[1].advance != y-x || c[2].advance != width(word)-y {
+			t.Fatalf("wrong advances for %q: %+v", word, c)
+		}
+	}
+	if calls != 6 { // AVA, AV, V, A, AVB, B
+		t.Errorf("measureText called %d times, want 6", calls)
+	}
+}
+
+func TestCanvasWidthChanges(t *testing.T) {
+	fakeCanvas(t)
+	s := newSystem()
+	e := newCanvas()
+	s.eng = e
+	s.hearFontLoads()
+	large := e.font(Style{Size: 24})
+	f := e.font(Style{Size: 12})
+	font := e.ctx.Get("font").String()
+	calls := 0
+	measure := js.FuncOf(func(js.Value, []js.Value) any {
+		calls++
+		return map[string]any{"width": calls}
+	})
+	defer measure.Release()
+	e.ctx.Set("measureText", measure)
+	if e.measure(f, "AV", false) != 1 || e.measure(f, "AV", true) != 2 || e.measure(large, "AV", true) != 3 {
+		t.Fatal("shared widths across fonts or kerning modes")
+	}
+	if e.measure(f, "AV", false) != 1 || calls != 3 {
+		t.Fatal("measured the same text twice")
+	}
+	// Glyphs are drawn with this context, even after a cache hit.
+	if e.ctx.Get("font").String() != font || e.ctx.Get("fontKerning").String() != "normal" {
+		t.Fatal("cache hit left the previous font or kerning on the canvas")
+	}
+	e.loaded()
+	if e.measure(f, "AV", false) != 4 {
+		t.Fatal("kept a fallback width after the font loaded")
+	}
+}
+
+func TestCanvasWidthBudget(t *testing.T) {
+	fakeCanvas(t)
+	e := newCanvas()
+	f := e.font(Style{})
+	e.measure(f, strings.Repeat("字", 9), false)
+	if len(e.widths) != 0 {
+		t.Fatal("cached more than 24 bytes of text")
+	}
+	e.measure(f, strings.Repeat("字", 8), false)
+	if len(e.widths) != 1 {
+		t.Fatal("did not cache a 24-byte prefix")
+	}
+	for i := range 1 << 13 {
+		e.measure(f, strconv.Itoa(i), false)
+	}
+	if len(e.widths) != 1 {
+		t.Fatalf("kept %d widths after reaching the limit", len(e.widths))
 	}
 }

@@ -39,7 +39,7 @@ type canvasEngine struct {
 	current, kerning, fill string
 	fonts                  map[string]*Font
 	// widths holds short prefixes and individual graphemes shared by
-	// words. Keep it bounded, as for clusterEngine.words.
+	// words, unlike clusterEngine.words which holds whole words' pens.
 	widths map[wordKey]float32
 	// names are the families the app registered fonts under, and loaded
 	// runs as one of their faces has loaded (System.hearFontLoads).
@@ -129,8 +129,7 @@ func (e *canvasEngine) setFont(css string) {
 
 func (e *canvasEngine) font(style Style) *Font {
 	size := style.FontSize()
-	fc := cssOf(style)
-	css := fc.at(size)
+	css := cssOf(style).at(size)
 	if f, ok := e.fonts[css]; ok {
 		return f
 	}
@@ -150,9 +149,14 @@ func (e *canvasEngine) font(style Style) *Font {
 	// through the middle of an x.
 	thick := max(size/14, 1)
 	f.underlineTop, f.underlineThick = -size/10, thick
+	// Browsers give no cap height or x-height: an H's and an x's ink.
+	if h := e.ctx.Call("measureText", "H").Get("actualBoundingBoxAscent"); h.Type() == js.TypeNumber {
+		f.CapHeight = float32(h.Float())
+	}
 	x := e.ctx.Call("measureText", "x").Get("actualBoundingBoxAscent")
 	if x.Type() == js.TypeNumber {
-		f.strikeTop = float32(x.Float())/2 + thick/2
+		f.XHeight = float32(x.Float())
+		f.strikeTop = f.XHeight/2 + thick/2
 	} else {
 		f.strikeTop = size * 0.3
 	}
@@ -163,10 +167,8 @@ func (e *canvasEngine) font(style Style) *Font {
 
 // measure returns how wide text is in f, kerned unless noKern.
 func (e *canvasEngine) measure(f *Font, text string, noKern bool) float32 {
-	key := wordKey{f, text, noKern}
-	if w, ok := e.widths[key]; ok {
-		return w
-	}
+	// Glyphs draw with the context's kerning. Keep its state the same
+	// whether or not we need to ask for the width.
 	e.setFont(f.data.(*canvasFont).css)
 	kerning := "normal"
 	if noKern {
@@ -176,8 +178,15 @@ func (e *canvasEngine) measure(f *Font, text string, noKern bool) float32 {
 		e.kerning = kerning
 		e.ctx.Set("fontKerning", kerning)
 	}
+	const maxBytes = 24
+	key := wordKey{f, text, noKern}
+	if len(text) <= maxBytes {
+		if w, ok := e.widths[key]; ok {
+			return w
+		}
+	}
 	w := float32(e.ctx.Call("measureText", text).Get("width").Float())
-	if len(text) <= 24 {
+	if len(text) <= maxBytes {
 		if len(e.widths) >= 1<<13 {
 			clear(e.widths)
 		}

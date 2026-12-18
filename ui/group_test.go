@@ -778,3 +778,40 @@ func TestOpacityGroupUpdatesWhileTransparent(t *testing.T) {
 		})
 	}
 }
+
+// A row changes in the same frame that scrolling takes it out of view.
+// Coming back at the same pixel offset must not bring back the old layer.
+func TestLayerChangesWhileScrollingOut(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		attr          style.Attr
+		before, after [3]int
+	}{
+		{"group", style.Opacity(.5), [3]int{255, 127, 127}, [3]int{127, 127, 255}},
+		{"blur", style.Blur(1), [3]int{255, 0, 0}, [3]int{0, 0, 255}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var child Element
+			red := style.Background(style.RGB(255, 0, 0))
+			tt := NewTester(func() {
+				ScrollView().Style(style.Background(style.RGB(255, 255, 255))).Children(func() {
+					For(ints(40), self, func(i int) {
+						row := Box().Style(style.Width(80), style.Height(40))
+						if i == 0 {
+							row.Style(red, tc.attr).Children(func() {
+								child = Box().Style(style.Width(40), style.Height(30), red)
+							})
+						}
+					})
+				})
+			}, 80, 100)
+			defer tt.Close()
+			nearPixel(t, tt.Image(), 15, 15, tc.before)
+			child.Style(style.Background(style.RGB(0, 0, 255)))
+			tt.Scroll(Point{30, 50}, 0, 120)
+			nearPixel(t, tt.Image(), 15, 15, [3]int{255, 255, 255})
+			tt.Scroll(Point{30, 50}, 0, -120)
+			nearPixel(t, tt.Image(), 15, 15, tc.after)
+		})
+	}
+}

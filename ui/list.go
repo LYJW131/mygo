@@ -557,7 +557,7 @@ func (l *ListElement[T, K]) Overscan(n int) *ListElement[T, K] {
 	n = max(n, 0)
 	if l.Valid() && l.v.overscan != n {
 		l.v.overscan = n
-		l.c.e.mark(l.id, dirtyWindow|dirtyPaint)
+		l.c.e.mark(l.id, dirtyWindow)
 	}
 	return l
 }

@@ -2,34 +2,37 @@ package text
 
 import "testing"
 
-// A text engine may reuse its pixels as soon as the next glyph is drawn.
+// Like a platform rasterizer that lends its pixels until the next call.
 type scratchEngine struct {
-	squareEngine
-	px [20 * 20 * 4]byte
+	stubEngine
+	color bool
+	drawn int
+	pix   [20 * 20 * 4]byte
 }
 
-func (e *scratchEngine) glyph(f *Font, id uint32, scale, dx float32, shade Shade, subpixel bool) bitmap {
-	b := e.squareEngine.glyph(f, id, scale, dx, shade, subpixel)
-	b.pix = e.px[:len(b.pix)]
-	for i := range b.pix {
-		b.pix[i] = byte(id%253 + 1)
+func (e *scratchEngine) glyph(_ *Font, id uint32, _, _ float32, _ Shade, _ bool) bitmap {
+	e.drawn++
+	pix := e.pix[:20*20]
+	if e.color {
+		pix = e.pix[:]
 	}
-	return b
+	for i := range pix {
+		pix[i] = byte(id + uint32(i))
+	}
+	return bitmap{w: 20, h: 20, pix: pix, color: e.color}
 }
 
-// A page that needs a larger atlas should query the platform once per
-// glyph, including those that did not fit on the first paint.
-func TestAtlasRetryReusesRasterizedGlyphs(t *testing.T) {
+func TestAtlasRetryReusesGlyphs(t *testing.T) {
 	t.Parallel()
 	for _, color := range []bool{false, true} {
 		s := newSystem()
-		e := &scratchEngine{squareEngine: squareEngine{color: color}}
+		e := &scratchEngine{color: color}
 		s.eng = e
 		f := e.font(Style{})
 		const n = 300
 		paintPage(s, f, 0, n)
-		if e.drawn != n {
-			t.Errorf("color %v: %d engine calls for %d glyphs", color, e.drawn, n)
+		if s.rooms != 1 || s.Full() || e.drawn != n {
+			t.Errorf("color %v: %d retries, full %v, %d engine calls for %d glyphs", color, s.rooms, s.Full(), e.drawn, n)
 		}
 		a := s.MaskAtlas
 		if color {
@@ -37,40 +40,75 @@ func TestAtlasRetryReusesRasterizedGlyphs(t *testing.T) {
 		}
 		for id := range uint32(n) {
 			g := s.Glyph(f, id, 1, 0, 0, false, true)
-			if !g.OK || a.Pix[(int(g.Y)*a.W+int(g.X))*a.BPP] != byte(id%253+1) {
-				t.Fatalf("color %v: lost pixels for glyph %d", color, id)
+			if !g.OK || g.Colored != color {
+				t.Fatalf("color %v: glyph %d = %+v", color, id, g)
+			}
+			for y := range 20 {
+				start := ((int(g.Y)+y)*a.W + int(g.X)) * a.BPP
+				for x, p := range a.Pix[start : start+20*a.BPP] {
+					if p != byte(int(id)+y*20*a.BPP+x) {
+						t.Fatalf("color %v: glyph %d lost its pixels", color, id)
+					}
+				}
 			}
 		}
 	}
 }
 
-// An overflowing frame may be abandoned without any retry. It must not
-// retain a whole large document or feed stale pixels to the next frame.
-func TestAtlasRetryBoundedToFrame(t *testing.T) {
+func TestAtlasRetryBudget(t *testing.T) {
+	t.Parallel()
+	for _, color := range []bool{false, true} {
+		s := newSystem()
+		e := &squareEngine{color: color}
+		s.eng = e
+		f := e.font(Style{})
+		s.BeginFrame()
+		const n = 1400
+		for id := range uint32(n) {
+			s.Glyph(f, id, 1, 0, 0, false, true)
+		}
+		size := 20 * 20
+		if color {
+			size *= 4
+		}
+		kept := min(1024, (512<<10)/size)
+		missed := len(s.outGlyphs)
+		if missed <= kept || len(s.retryGlyphs) != kept || s.retryBytes != kept*size {
+			t.Fatalf("color %v: kept %d of %d misses, %d bytes", color, len(s.retryGlyphs), missed, s.retryBytes)
+		}
+		s.MakeRoom()
+		for id := range uint32(n) {
+			if !s.Glyph(f, id, 1, 0, 0, false, true).OK {
+				t.Fatalf("glyph %d still missing", id)
+			}
+		}
+		if e.drawn != n+missed-kept {
+			t.Errorf("color %v: drew %d glyphs, want %d", color, e.drawn, n+missed-kept)
+		}
+		s.EndFrame()
+		if s.retryGlyphs != nil || s.retryBytes != 0 {
+			t.Fatal("retry storage survived EndFrame")
+		}
+	}
+}
+
+func TestAtlasRetryAbandoned(t *testing.T) {
 	t.Parallel()
 	s := newSystem()
 	e := &squareEngine{color: true}
 	s.eng = e
 	f := e.font(Style{})
 	s.BeginFrame()
-	for id := range uint32(1400) {
-		s.Glyph(f, id, 1, 0, 0, false, true)
-	}
-	if !s.Full() || len(s.retryGlyphs) == 0 || len(s.retryGlyphs) >= len(s.outGlyphs) {
-		t.Fatalf("kept %d of %d unplaced glyphs", len(s.retryGlyphs), len(s.outGlyphs))
-	}
-	if s.retryBytes > 512<<10 {
-		t.Fatalf("retry storage grew to %d bytes", s.retryBytes)
-	}
-	s.EndFrame()
-	if s.retryGlyphs != nil || s.retryBytes != 0 {
-		t.Fatal("retry pixels survived EndFrame")
-	}
-	s.BeginFrame()
-	drawn := e.drawn
+	s.Glyph(f, 0, 1, 0, 0, false, true)
 	s.Glyph(f, 1, 1, 0, 0, false, true)
-	if e.drawn != drawn+1 {
-		t.Fatal("abandoned glyph was not rasterized again")
+	if len(s.retryGlyphs) != 1 {
+		t.Fatal("expected one glyph left out")
+	}
+	s.EndFrame() // no repaint
+	s.BeginFrame()
+	s.Glyph(f, 1, 1, 0, 0, false, true)
+	if e.drawn != 3 {
+		t.Fatal("used a bitmap from an abandoned frame")
 	}
 	s.EndFrame()
 }

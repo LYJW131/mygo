@@ -415,29 +415,20 @@ func (c clipboard) ReadText() string {
 	return c.b.clip
 }
 
-var (
-	noopCatchOnce sync.Once
-	noopCatchFn   js.Func
-)
-
-// noopCatch returns a reusable JS no-op callback for Promise.catch handlers
-// without invoking new Function(""), keeping strict CSPs free of 'unsafe-eval'.
-func noopCatch() js.Func {
-	noopCatchOnce.Do(func() {
-		noopCatchFn = js.FuncOf(func(js.Value, []js.Value) any { return nil })
-	})
-	return noopCatchFn
-}
-
 func (c clipboard) WriteText(text string) {
 	c.b.mu.Lock()
 	c.b.clip = text
 	c.b.clipData = transfer.TextData(text)
 	c.b.mu.Unlock()
 	if cb := js.Global().Get("navigator").Get("clipboard"); !cb.IsUndefined() {
-		p := cb.Call("writeText", text)
-		p.Call("catch", noopCatch()) // without the user acting
+		ignoreRejection(cb.Call("writeText", text)) // without the user acting
 	}
+}
+
+// Function.prototype is itself a no-op function. Unlike new Function(""),
+// it works on pages whose content security policy forbids eval.
+func ignoreRejection(p js.Value) {
+	p.Call("catch", js.Global().Get("Function").Get("prototype"))
 }
 
 // WriteTextThen writes text as WriteText does, and gives done what the
