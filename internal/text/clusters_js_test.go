@@ -171,3 +171,53 @@ func TestClusterRunHostWholeWords(t *testing.T) {
 		}
 	}
 }
+
+// A paragraph can contain many runs, and the layout may still be
+// reading it when the engine shapes a later one. Neither extending the
+// scratch nor starting an independent line may overwrite earlier glyphs.
+func TestClusterParagraphs(t *testing.T) {
+	t.Parallel()
+	var e clusterEngine
+	e.init(&runRecorder{})
+	first := e.shape([]rune("abc def ghi"), Style{Size: 14}, []Span{{End: 1}, {End: 5}}, 40, false, false)
+	if len(first) != 3 || len(first[0].runs) < 2 {
+		t.Fatalf("paragraph split into %d lines with no first run boundary", len(first))
+	}
+	for _, s := range []string{"旅", strings.Repeat("h", 600), "x\u0308", strings.Repeat("v", maxScratch+10)} {
+		e.shape([]rune(s), Style{Size: 19}, nil, 0, false, false)
+	}
+	var got strings.Builder
+	for _, l := range first {
+		var x float32
+		for _, r := range l.runs {
+			for _, g := range r.glyphs {
+				if g.X != x || g.Cluster != got.Len() {
+					t.Fatalf("glyph %d moved: cluster %d, x=%g, want %g", got.Len(), g.Cluster, g.X, x)
+				}
+				got.WriteString(e.glyphs.texts[g.ID])
+				x += g.Advance
+			}
+		}
+	}
+	if got.String() != "abc def ghi" {
+		t.Fatalf("first paragraph now %q", got.String())
+	}
+}
+
+type paragraphHost struct {
+	runRecorder
+	face Font
+}
+
+func (h *paragraphHost) font(style Style) *Font { return &h.face }
+
+func BenchmarkClusterParagraphs(b *testing.B) {
+	var e clusterEngine
+	e.init(&paragraphHost{face: Font{Size: 15}})
+	text := []rune("旅の記録 ライブ 2026 • Concert edition 音乐")
+	b.ReportAllocs()
+	for b.Loop() {
+		e.resetScratch()
+		e.shape(text, Style{Size: 15}, nil, 165, false, false)
+	}
+}
