@@ -3527,3 +3527,24 @@ func TestPrepareLeavesRoomForTransientMasks(t *testing.T) {
 		t.Fatal("a single icon now forces the prepared page to paint twice")
 	}
 }
+
+type quarterPixelEngine struct{ squareEngine }
+
+func (*quarterPixelEngine) positions(*Font, float32, bool) (int, bool) { return 4, true }
+
+// A fractional column origin can shift every glyph into a different
+// cache entry, even when all columns have exactly the same layout.
+func TestPrepareAtColumnOrigin(t *testing.T) {
+	t.Parallel()
+	s := newSystem()
+	e := &quarterPixelEngine{}
+	s.eng = e
+	f := e.font(Style{})
+	l := &Layout{Lines: []Line{{Glyphs: []Glyph{{Font: f, ID: 1, X: 3.5}}}}}
+	const x = 173.25
+	s.PrepareAt(l, x, 2, Flat)
+	s.BeginFrame()
+	if !s.Glyph(f, 1, 2, (x+3.5)*2, Flat, false, true).OK || e.drawn != 1 {
+		t.Fatalf("drawing a prepared column rasterized its glyph %d times in all", e.drawn)
+	}
+}

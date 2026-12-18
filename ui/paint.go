@@ -1693,13 +1693,20 @@ func (c *Context) ShapeText(s string, attrs style.Attr, width float32) *TextLayo
 // frames, for example the digits of a counter before it comes into view.
 // A different placement or a full atlas can still mean rasterizing again.
 func (c *Context) PrepareText(l *TextLayout, ink style.Color) {
+	c.PrepareTextAt(l, 0, ink)
+}
+
+// PrepareTextAt is PrepareText for a layout starting x DIPs from the
+// left edge of the window. A fractional pixel offset can change which
+// glyph images a grid column needs.
+func (c *Context) PrepareTextAt(l *TextLayout, x float32, ink style.Color) {
 	if l == nil {
 		return
 	}
 	e := c.e
 	ink = e.theme.Resolve(ink)
 	shade := text.ShadeOf(ink.R, ink.G, ink.B)
-	e.text.Prepare(l, e.scale, shade)
+	e.text.PrepareAt(l, x, e.scale, shade)
 }
 
 // ShapeRichText lays spans out as a RichText of the window shows them,

@@ -305,6 +305,11 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 // can otherwise drop most of a run prepared outside the paint loop:
 // no frame sees the overflow and calls MakeRoom for it.
 func (s *System) Prepare(l *Layout, scale float32, shade Shade) {
+	s.PrepareAt(l, 0, scale, shade)
+}
+
+// PrepareAt is Prepare for a layout starting x DIPs from the left.
+func (s *System) PrepareAt(l *Layout, x, scale float32, shade Shade) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// The same labels occupy four times the area at double scale.
@@ -317,7 +322,7 @@ func (s *System) Prepare(l *Layout, scale float32, shade Shade) {
 	for i := range l.Lines {
 		for _, g := range l.Lines[i].Glyphs {
 			if !g.Object {
-				s.glyphLocked(g.Font, g.ID, scale, g.X*scale, shade, false, true, 0, 0, nil)
+				s.glyphLocked(g.Font, g.ID, scale, (x+g.X)*scale, shade, false, true, 0, 0, nil)
 				if s.prepareFull {
 					return
 				}
