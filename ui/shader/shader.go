@@ -232,8 +232,9 @@ func MustCompile(src string) *Shader {
 
 // Prepare hints that the first window will use this shader. Call it
 // before opening the window, for the few effects it will use right away.
-// On WebGL and Linux, the driver can then start building their programs
-// ahead of the first draw. Other renderers ignore the hint.
+// On WebGL and Linux this starts preparing programs before the first
+// draw. On Windows a slow first frame can trigger background preparation
+// of the remaining effects. Other renderers ignore the hint.
 func (s *Shader) Prepare() { scene.PrecompileEffect(s.fx) }
 
 // PrepareGlyphs is like Prepare for a shader used with Fill on text.

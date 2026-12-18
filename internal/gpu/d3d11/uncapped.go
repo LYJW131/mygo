@@ -401,6 +401,5 @@ func (r *Renderer) readPeriodAside() {
 // to be done with them by itself.
 func (r *Renderer) unbindBuffers() {
 	call(r.ctx, ctxOMSetRenderTargets, 0, 0, 0)
-	r.drawing = 0
 	call(r.ctx, ctxFlush)
 }

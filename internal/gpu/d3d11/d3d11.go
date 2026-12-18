@@ -423,10 +423,8 @@ type Renderer struct {
 	// idle tells that TrimIdle gave back what frames took, since the
 	// last frame drawn (sharedDevice.idle).
 	idle bool
-	// canvases are the textures canvases are drawn into, and drawing the
-	// render target drawn into now: the back buffer's, or a canvas's.
+	// canvases are the textures canvases are drawn into.
 	canvases map[uint64]*canvasTexture
-	drawing  uintptr
 	// atlases are the atlases of the frame being drawn, which mask and
 	// color hold: a canvas's scene may draw from its own (scene.Scene.Own).
 	atlases [2]*scene.Atlas
@@ -580,10 +578,10 @@ func (r *Renderer) resize(w, h int) error {
 		}
 		return nil
 	}
+	r.resizedAt = time.Now()
 	if r.swapChain == 0 || r.swapChain2 == 0 {
 		return r.buffers(w, h, w, h, 2)
 	}
-	r.resizedAt = time.Now()
 	r.armSettle()
 	if r.resizing && w <= r.bw && h <= r.bh {
 		if err := r.setSourceSize(r.shown(w, h, r.bw, r.bh)); err != nil {
@@ -1178,7 +1176,6 @@ func (r *Renderer) drawFrame(s *scene.Scene) (bool, error) {
 	if err := r.drawCanvases(s); err != nil {
 		return false, err
 	}
-	r.drawing = r.rtv
 	built, err := r.buildScene(s, &r.b)
 	if err != nil {
 		return false, err
@@ -1300,7 +1297,6 @@ func freeCanvas(t *canvasTexture) {
 
 // drawScene draws s into the render target rtv with b.
 func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder, rtv uintptr) error {
-	r.drawing = rtv
 	built, err := r.buildScene(s, b)
 	if err != nil {
 		return err
@@ -1309,7 +1305,7 @@ func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder, rtv uintptr) error 
 }
 
 // buildScene builds the instances of s with b, with the textures they
-// read, for the render target r.drawing, and returns the scene built.
+// read, and returns the scene built.
 func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, error) {
 	if b == &r.b {
 		// The frames' builder replays what did not change since the last
@@ -1335,7 +1331,6 @@ func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, err
 // rtv, whole or, unless part is nil, only within its rectangles, keeping
 // what rtv holds elsewhere.
 func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *gpu.Part) error {
-	r.drawing = rtv
 	if part != nil && len(part.Rects) == 0 {
 		return nil
 	}
@@ -1415,7 +1410,9 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, rtv uintptr, part *
 		}
 		if bt.Backdrop != 0 {
 			// The effect shows what is drawn so far.
-			r.readBackdrop(b.Backdrops[bt.Backdrop-1])
+			r.readBackdrop(rtv, b.Backdrops[bt.Backdrop-1])
+			// The passes drew to other targets. Bind this one again.
+			ctxCall(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&rtv)), 0)
 			r.bindState(s, r.backdrop[0].srv)
 			bound, vs, ps, blend, mask, scissor = 0, r.vs, r.ps, r.blend, ^uintptr(0), gpu.Scissor{}
 		}
@@ -1613,11 +1610,10 @@ func (r *Renderer) effectShader(e *scene.Effect) uintptr {
 	return p.ps
 }
 
-// bindState sets the state the instances of s draw with, into the back
-// buffer, with the backdrop of an effect.
+// bindState sets up instance drawing on the bound target, with an
+// effect's backdrop if any.
 func (r *Renderer) bindState(s *scene.Scene, backdrop uintptr) {
 	ctx := r.ctx
-	ctxCall(ctx, ctxOMSetRenderTargets, 1, uintptr(unsafe.Pointer(&r.drawing)), 0)
 	vp := viewport{W: float32(s.Width), H: float32(s.Height), MaxDepth: 1}
 	ctxCall(ctx, ctxRSSetViewports, 1, uintptr(unsafe.Pointer(&vp)))
 	ctxCall(ctx, ctxOMSetBlendState, r.blend, 0, 0xffffffff)
@@ -1731,13 +1727,13 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 // readBackdrop computes the backdrop bk of what the target drawn holds,
 // into r.backdrop[0]: it copies the area into grab, averages its squares
 // and blurs them.
-func (r *Renderer) readBackdrop(bk scene.Backdrop) {
+func (r *Renderer) readBackdrop(rtv uintptr, bk scene.Backdrop) {
 	ctx := r.ctx
 	// No texture drawn into may be bound for reading.
 	var none [5]uintptr
 	ctxCall(ctx, ctxPSSetShaderResources, 0, 5, uintptr(unsafe.Pointer(&none[0])))
 	var back uintptr
-	call(r.drawing, viewGetResource, uintptr(unsafe.Pointer(&back)))
+	call(rtv, viewGetResource, uintptr(unsafe.Pointer(&back)))
 	from := box{Left: uint32(bk.Area.Min.X), Top: uint32(bk.Area.Min.Y), Right: uint32(bk.Area.Max.X), Bottom: uint32(bk.Area.Max.Y), Back: 1}
 	ctxCall(ctx, ctxCopySubresourceRegion, r.grab.tex, 0, 0, 0, 0, back, 0, uintptr(unsafe.Pointer(&from)))
 	free(&back)
@@ -2097,6 +2093,9 @@ func (r *Renderer) show(sync uintptr) error {
 	if !r.shownOnce {
 		r.shownOnce = true
 		awaitFirst(r)
+		if !r.warp && pendingWarm.Swap(false) {
+			firstShaderFrame(r)
+		}
 	}
 	if r.gaveUp && !r.resizing && r.refused == 0 {
 		// DXGI took a frame at once, the swap chain settled: frames

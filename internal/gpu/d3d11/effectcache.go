@@ -29,6 +29,8 @@ func PrecompileEffect(src string) {
 		effects.dir = effectCacheDir()
 		code := effects.code
 		sharedEffectCode.Store(&code)
+		firstShaderFrame = prepareDraws
+		pendingWarm.Store(true)
 	})
 	e := effects.entry(src)
 	effects.running.Go(func() {
@@ -47,6 +49,11 @@ func WaitPrecompiles() { effects.running.Wait() }
 // sharedEffectCode returns the code of an effect's pixel shader from the
 // cache, once PrecompileEffect made it, from any goroutine.
 var sharedEffectCode atomic.Pointer[func(src string) ([]byte, error)]
+
+// pendingWarm publishes firstShaderFrame once, for the first successful
+// hardware present. Apps without ui/shader do not link the preparation.
+var pendingWarm atomic.Bool
+var firstShaderFrame func(*Renderer)
 
 // compileEffectCode compiles the pixel shader of an effect whose code
 // compiled ahead of time does not match its source: CompileEffect, until

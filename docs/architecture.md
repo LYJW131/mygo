@@ -4773,8 +4773,17 @@ closed window is retained.
   in `%LOCALAPPDATA%\MyGo\ShaderCache`, a file named by the SHA-256 of
   what it compiled from, one directory for the user as Windows' own
   D3DSCache is, the least recently used removed beyond 32 MB. Effects
-  compiled ahead of time, and apps without shaders, do not link it. On
-  macOS, `metal.PrecompileShader` does the same with the system's default
+  compiled ahead of time, and apps without shaders, do not link it.
+  A Direct3D driver may still spend several frames on the first draw
+  with each program, even when the bytecode was ready. If making and
+  showing the first hardware frame took longer than `maxRefresh`, a
+  process using `ui/shader` can ask the driver for the rest ahead of
+  time. It submits one clipped quad per live `Prepare` hint and built-in
+  class the frame did not use. One goroutine does this on a short-lived
+  device, with neither a swap chain nor the window's immediate context.
+  There is no wait for the work and no second try on another window.
+  The time limit is a hint about the driver's cache, which it can fill
+  on those draws and reuse across devices or launches. On macOS, `metal.PrecompileShader` does the same with the system's default
   device: Metal's library (about 85 ms the first time) and the pipeline
   for BGRA8 windows (about 60 ms), which renderers on that device retain
   (`sharedShader`) in place of making them; Metal's own disk cache keeps

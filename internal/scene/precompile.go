@@ -11,7 +11,7 @@ import (
 // their work before showing the first frame. A hint must not keep a
 // program a window has dropped alive.
 func PrecompileEffect(e *Effect) {
-	if runtime.GOOS == "js" || runtime.GOOS == "linux" {
+	if runtime.GOOS == "js" || runtime.GOOS == "linux" || runtime.GOOS == "windows" {
 		earlyEffects.add(e, false)
 	}
 }
@@ -20,7 +20,7 @@ func PrecompileEffect(e *Effect) {
 // specializing for masks can prepare those pipelines in place of the
 // usual pair. Other renderers take the ordinary hint.
 func PrecompileGlyphEffect(e *Effect) {
-	if runtime.GOOS == "linux" || runtime.GOOS == "js" {
+	if runtime.GOOS == "linux" || runtime.GOOS == "windows" || runtime.GOOS == "js" {
 		earlyEffects.add(e, true)
 	}
 }
