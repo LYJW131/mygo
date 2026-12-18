@@ -66,5 +66,78 @@ const helpers = `
   }
   install("text/glyphPixels.v1", glyphPixels);
   install("text/glyphBytes.v1", glyphPixels);
+
+  // Crop to ink, detect color vs grayscale, and pack 1-byte coverage masks
+  // (or premultiplied RGBA for color glyphs) inside JS so Go receives a
+  // minimal slice without per-pixel Wasm scanning.
+  function glyphMask(ctx, text, scale, dx, gray, bytes) {
+    if (typeof text === "number") text = String.fromCodePoint(text);
+    const m = ctx.measureText(text);
+    const left = Math.floor(dx - scale * m.actualBoundingBoxLeft) - 1;
+    const top = Math.floor(-scale * m.actualBoundingBoxAscent) - 1;
+    const w = Math.ceil(dx + scale * m.actualBoundingBoxRight) + 1 - left;
+    const h = Math.ceil(scale * m.actualBoundingBoxDescent) + 1 - top;
+    if (!(w > 2 && h > 2 && w <= 64 && h <= 64)) return null;
+    ctx.clearRect(0, 0, w, h);
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.fillText(text, (dx - left) / scale, -top / scale);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    let x0 = w, y0 = h, x1 = 0, y1 = 0;
+    for (let y = 0; y < h; y++) {
+      const row = y * w * 4;
+      let x = 0;
+      while (x < w && data[row + x * 4 + 3] === 0) x++;
+      if (x === w) continue;
+      let r = w;
+      while (r > x + 1 && data[row + r * 4 - 1] === 0) r--;
+      if (x < x0) x0 = x;
+      if (y < y0) y0 = y;
+      if (r > x1) x1 = r;
+      y1 = y + 1;
+    }
+    if (x0 >= x1) return 0;
+    const cw = x1 - x0, ch = y1 - y0;
+    const cleft = left + x0, ctop = top + y0;
+    if (!(bytes && cleft >= -128 && cleft < 128 && ctop >= -128 && ctop < 128)) {
+      return [left, top, w, h, data];
+    }
+    let color = false;
+    const lo = gray - 32, hi = gray + 32;
+    for (let y = y0; y < y1 && !color; y++) {
+      let off = (y * w + x0) * 4;
+      for (let x = 0; x < cw; x++, off += 4) {
+        if (data[off + 3] > 32 && (data[off] < lo || data[off] > hi || data[off + 1] < lo || data[off + 1] > hi || data[off + 2] < lo || data[off + 2] > hi)) {
+          color = true;
+          break;
+        }
+      }
+    }
+    bytes[0] = cleft;
+    bytes[1] = ctop;
+    bytes[2] = cw;
+    bytes[3] = ch;
+    bytes[4] = color ? 1 : 0;
+    let dst = 5;
+    if (!color) {
+      for (let y = y0; y < y1; y++) {
+        let off = (y * w + x0) * 4 + 3;
+        for (let x = 0; x < cw; x++, off += 4) bytes[dst++] = data[off];
+      }
+      return dst;
+    }
+    for (let y = y0; y < y1; y++) {
+      let off = (y * w + x0) * 4;
+      for (let x = 0; x < cw; x++, off += 4) {
+        const al = data[off + 3];
+        bytes[dst++] = ((data[off] * al + 127) / 255) | 0;
+        bytes[dst++] = ((data[off + 1] * al + 127) / 255) | 0;
+        bytes[dst++] = ((data[off + 2] * al + 127) / 255) | 0;
+        bytes[dst++] = al;
+      }
+    }
+    return dst;
+  }
+  install("text/glyphMask.v1", glyphMask);
 })();
 `

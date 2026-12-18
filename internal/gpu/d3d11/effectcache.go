@@ -75,6 +75,10 @@ type effectCache struct {
 
 	// running counts the goroutines PrecompileEffect started.
 	running sync.WaitGroup
+	// cold reports that at least one effect missed the on-disk DXBC cache and
+	// had to compile via d3dcompiler during this process, meaning the GPU
+	// driver's own pipeline cache may also be cold even after a fast first frame.
+	cold atomic.Bool
 }
 
 // effects is the cache PrecompileEffect and the renderers share.
@@ -127,6 +131,7 @@ func (e *effectEntry) run() {
 				return
 			}
 		}
+		e.c.cold.Store(true)
 		e.code, e.err = compile(full, "effectps", "ps_4_0")
 		if e.err == nil && path != "" {
 			saveEffectCode(path, e.code)

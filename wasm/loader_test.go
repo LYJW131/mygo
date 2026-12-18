@@ -118,3 +118,35 @@ for (left of [-129,-128,-1,127,128]) {
 }
 `)
 }
+
+func TestLoaderGlyphMask(t *testing.T) {
+	t.Parallel()
+	runLoader(t, `
+const assert = require("node:assert/strict");
+const render = Go[Symbol.for("github.com/egoist/mygo/text/glyphMask.v1")];
+const bytes = new Uint8Array(5 + 4*64*64);
+let data = new Uint8ClampedArray(4*5*5);
+const ctx = {
+  measureText() {
+    return {actualBoundingBoxLeft:1, actualBoundingBoxRight:2,
+            actualBoundingBoxAscent:2, actualBoundingBoxDescent:1};
+  },
+  clearRect() {}, setTransform() {}, fillText() {},
+  getImageData() { return {data}; }
+};
+// Empty ink returns 0.
+assert.equal(render(ctx, 65, 1, 0, 200, bytes), 0);
+// Grayscale ink crops to [x0..x1, y0..y1] and packs 1-byte alpha.
+data.set([200, 200, 200, 128], 4*(1*5+2));
+data.set([220, 220, 220, 255], 4*(3*5+3));
+let n = render(ctx, 65, 1, 0, 200, bytes);
+assert.equal(n, 5 + 2*3);
+assert.deepEqual(Array.from(bytes.subarray(0, n)), [0, 254, 2, 3, 0, 128, 0, 0, 0, 0, 255]);
+// Color pixel sets color=1 and premultiplies RGB.
+data.set([255, 0, 0, 128], 4*(2*5+2));
+n = render(ctx, 0x1f642, 1, 0, 200, bytes);
+assert.equal(n, 5 + 4*2*3);
+assert.equal(bytes[4], 1);
+assert.deepEqual(Array.from(bytes.subarray(5 + 4*2, 5 + 4*3)), [128, 0, 0, 128]);
+`)
+}

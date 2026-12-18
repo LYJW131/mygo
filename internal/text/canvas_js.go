@@ -36,7 +36,7 @@ type canvasEngine struct {
 	clusterEngine
 	canvas, ctx js.Value
 	// Optional single-call canvas helpers from wasm.Loader.
-	glyphPixels, glyphBytes, measureWidth js.Value
+	glyphMask, glyphPixels, glyphBytes, measureWidth js.Value
 	// current is the context's font now, kerning its fontKerning and fill
 	// its fillStyle.
 	current, kerning, fill string
@@ -82,9 +82,10 @@ func newCanvas() *canvasEngine {
 			key := js.Global().Get("Symbol").Call("for", "github.com/egoist/mygo/text/"+name)
 			return js.Global().Get("Reflect").Call("get", goClass, key)
 		}
+		e.glyphMask = helper("glyphMask.v1")
 		e.glyphPixels = helper("glyphBytes.v1")
-		if e.glyphPixels.Type() == js.TypeFunction {
-			e.glyphBytes = js.Global().Get("Uint8Array").New(4 + 4*64*64)
+		if e.glyphMask.Type() == js.TypeFunction || e.glyphPixels.Type() == js.TypeFunction {
+			e.glyphBytes = js.Global().Get("Uint8Array").New(5 + 4*64*64)
 		} else {
 			e.glyphPixels = helper("glyphPixels.v1")
 		}
@@ -295,7 +296,32 @@ func (e *canvasEngine) glyph(f *Font, id uint32, scale, dx float32, shade Shade,
 	}
 	// The helper fits the initial 64×64 canvas. Use the ordinary calls
 	// with a stock Go loader, and for glyphs that may require a resize.
-	if e.glyphPixels.Type() == js.TypeFunction {
+	if e.glyphMask.Type() == js.TypeFunction {
+		var arg any = text
+		if r, n := utf8.DecodeRuneInString(text); n > 0 && n == len(text) && r != '\uFEFF' {
+			arg = r
+		}
+		p := e.glyphMask.Invoke(e.ctx, arg, scale, dx, int(gray), e.glyphBytes)
+		if p.Type() == js.TypeNumber {
+			n := p.Int()
+			if n == 0 {
+				return bitmap{}
+			}
+			px := e.readPixels(e.glyphBytes, n)
+			return bitmap{
+				left:  int(int8(px[0])),
+				top:   int(int8(px[1])),
+				w:     int(px[2]),
+				h:     int(px[3]),
+				color: px[4] != 0,
+				pix:   px[5:],
+			}
+		}
+		if p.Type() == js.TypeObject {
+			w, h := p.Index(2).Int(), p.Index(3).Int()
+			return canvasBitmap(p.Index(0).Int(), p.Index(1).Int(), w, h, gray, e.readPixels(p.Index(4), 4*w*h))
+		}
+	} else if e.glyphPixels.Type() == js.TypeFunction {
 		var p js.Value
 		if e.glyphBytes.IsUndefined() {
 			p = e.glyphPixels.Invoke(e.ctx, text, scale, dx)
@@ -420,6 +446,21 @@ func canvasBitmap(left, top, w, h int, gray uint8, px []byte) bitmap {
 		bm.pix[i] = px[4*i+3]
 	}
 	return bm
+}
+
+// positions scales subpixel glyph variants down on HiDPI displays and large
+// device sizes: at scale >= 1.75 (2x Retina), whole device pixels already
+// land within <= 0.57 DIP (matching Pango/Android) without multiplying
+// Canvas2D getImageData readbacks 4x during horizontal slides or collapses.
+func (e *canvasEngine) positions(f *Font, scale float32, _ bool) (int, bool) {
+	if scale >= 1.75 {
+		return 1, true
+	}
+	px := float64(f.Size * scale)
+	if px <= 0 {
+		return 1, true
+	}
+	return min(4, max(1, int(math.Ceil(40/px-1e-9)))), true
 }
 
 // maxTexts is how many glyphs, texts, the engine keeps before it has the

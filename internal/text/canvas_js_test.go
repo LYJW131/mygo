@@ -295,6 +295,7 @@ func TestCanvasGlyphPixels(t *testing.T) {
 	if fast.glyphPixels.Type() != js.TypeFunction {
 		t.Skip("needs the MyGo loader")
 	}
+	plain.glyphMask = js.Undefined()
 	plain.glyphPixels = js.Undefined()
 	for _, scale := range []float32{1, 1.25, 1.5, 2, 8, 2} {
 		for i, text := range []string{"j", "旅", "🙂", "A\u0308", "مرحبا"} {
