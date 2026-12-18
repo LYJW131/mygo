@@ -99,6 +99,16 @@ func TestWebGLReusesDepartedLayer(t *testing.T) {
 	if r.canvases[kept.ID()] != extra {
 		t.Fatal("recycled a retained canvas")
 	}
+	// The only transient layer is still visible, after the incoming one.
+	// Visiting the new layer first must not force the old one to redraw.
+	next := scene.NewCanvas(16, 16)
+	next.Scene.Clear = scene.Color{G: 255, B: 255, A: 255}
+	live := r.canvases[second.ID()].tex
+	compare(next, second)
+	if r.canvases[second.ID()].tex != live {
+		t.Fatal("recycled a layer shown later in the same frame")
+	}
+	runtime.KeepAlive(third)
 	runtime.KeepAlive(kept)
 	runtime.KeepAlive(first)
 }

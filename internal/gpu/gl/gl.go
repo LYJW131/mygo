@@ -1147,6 +1147,24 @@ func (r *Renderer) drawCanvases(s *scene.Scene) (err error) {
 	var outer int32
 	glGetIntegerv(glFramebufferBinding, &outer)
 	defer glBindFramebuffer(glFramebuffer, uint32(outer))
+	if runtime.GOOS == "js" && len(r.canvases) != 0 {
+		// An incoming layer may occur before a still visible one. Reserve
+		// the whole frame before letting a new canvas reuse any target.
+		var local [8]*scene.Image
+		order := local[:0]
+		s.EachCanvas(func(c *scene.Image) {
+			if t := r.canvases[c.ID()]; t != nil {
+				t.lastFrame = r.frame
+			}
+			order = append(order, c)
+		})
+		for _, c := range order {
+			if err := r.drawCanvas(c); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	s.EachCanvas(func(c *scene.Image) {
 		if err == nil {
 			err = r.drawCanvas(c)
@@ -1156,8 +1174,8 @@ func (r *Renderer) drawCanvases(s *scene.Scene) (err error) {
 }
 
 // reuseCanvas finds a framebuffer of the same size left by a departed
-// layer. EachCanvas visits inputs before their consumers, so protect every
-// texture already used this frame. drawBuilt clears the entire target.
+// layer. drawCanvases has marked all the layers shown in this frame.
+// drawBuilt clears the entire target.
 // Limit the search even on pages creating many canvases at once.
 func (r *Renderer) reuseCanvas(w, h int) *canvasTexture {
 	budget := 32
