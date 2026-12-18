@@ -137,3 +137,22 @@ func TestGrowDropsTransientPositions(t *testing.T) {
 		t.Error("a transient mask survived resizing")
 	}
 }
+
+// A renderer switching to a different scene compares a cached texture's
+// generation and version to the incoming atlas, even at matching sizes.
+func TestAtlasSwitchSource(t *testing.T) {
+	t.Parallel()
+	a, b := NewAtlas(1, 16, 16), NewAtlas(1, 16, 16)
+	a.Put(0, 0, 1, 1, []byte{255}, 1)
+	b.Put(0, 0, 1, 1, []byte{1}, 1)
+	check := func() {
+		t.Helper()
+		if _, full := b.Changes(a.Generation(), a.Version()); !full {
+			t.Fatal("switching atlas sources at equal dimensions needs a full upload")
+		}
+	}
+	check()
+	a.Reset()
+	b.Reset()
+	check()
+}
