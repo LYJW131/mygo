@@ -3482,3 +3482,48 @@ func TestPrepareSeveralColorGlyphs(t *testing.T) {
 		t.Errorf("needed %d more draws, full %t", e.drawn-before, s.Full())
 	}
 }
+
+// A 2× screen can fill a 1024-pixel atlas before the first grid
+// appears. Its prepared labels should survive until paint without a retry.
+func TestPrepareDensePageAtDoubleScale(t *testing.T) {
+	t.Parallel()
+	s := newSystem()
+	e := &squareEngine{}
+	s.eng = e
+	f := e.font(Style{})
+	var line Line
+	for i := range 2400 {
+		line.Glyphs = append(line.Glyphs, Glyph{Font: f, ID: uint32(i)})
+	}
+	s.Prepare(&Layout{Lines: []Line{line}}, 2, Flat)
+	drawn := e.drawn
+	s.BeginFrame()
+	for _, g := range line.Glyphs {
+		if !s.Glyph(f, g.ID, 2, 0, Flat, false, true).OK {
+			t.Fatalf("prepared page overflowed at glyph %d", g.ID)
+		}
+	}
+	if s.Full() || e.drawn != drawn || len(s.MaskAtlas.Pix) > keptAtlasBytes {
+		t.Fatalf("full=%v, rerasterized %d glyphs, mask bytes %d", s.Full(), e.drawn-drawn, len(s.MaskAtlas.Pix))
+	}
+}
+
+// Preparing a page must leave room for the first icons painted alongside
+// its labels. A miss here would force a repack and a second full paint.
+func TestPrepareLeavesRoomForTransientMasks(t *testing.T) {
+	t.Parallel()
+	s := newSystem()
+	e := &squareEngine{}
+	s.eng = e
+	s.MaskAtlas = scene.NewAtlas(1, 1024, 1024)
+	if _, _, ok := s.MaskAtlas.Alloc(1023, 959); !ok {
+		t.Fatal("cannot seed the coverage atlas")
+	}
+	l := &Layout{Lines: []Line{{Glyphs: []Glyph{{Font: e.font(Style{}), ID: 1}}}}}
+	s.Prepare(l, 2, Flat)
+	s.BeginFrame()
+	icon := s.Mask(2, func() (int, int, []byte) { return 74, 74, make([]byte, 74*74) })
+	if s.Full() || !icon.OK {
+		t.Fatal("a single icon now forces the prepared page to paint twice")
+	}
+}

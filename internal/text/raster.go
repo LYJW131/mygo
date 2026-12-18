@@ -307,8 +307,13 @@ func (s *System) makeRoom(color bool, want int, size image.Point, grow bool) {
 func (s *System) Prepare(l *Layout, scale float32, shade Shade) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.preparing, s.prepareFull = true, false
-	defer func() { s.preparing = false }()
+	// The same labels occupy four times the area at double scale.
+	// Stay within the normal retention budget even on denser screens.
+	s.prepareEdge, s.prepareFull = 1024, false
+	if scale >= 2 {
+		s.prepareEdge = 2048
+	}
+	defer func() { s.prepareEdge = 0 }()
 	for i := range l.Lines {
 		for _, g := range l.Lines[i].Glyphs {
 			if !g.Object {
@@ -401,7 +406,7 @@ func (s *System) glyphMiss(fe *glyphFastEntry, key glyphKey, scale float32, q, n
 		if s.failed == failed { // not left out of a full atlas
 			s.glyphs[key] = e
 		} else {
-			if s.preparing {
+			if s.prepareEdge != 0 {
 				return g
 			}
 			if s.outGlyphs == nil {
@@ -618,7 +623,7 @@ func (s *System) rasterize(key glyphKey, scale, dx float32, hint bool) GlyphImag
 		// The next paint needs the same pixels, but the engine may
 		// reuse them on its next call. Bound both the copies and the
 		// number of keys, even for a frame that never fits.
-		if !s.preparing && !cached && len(s.retryGlyphs) < 1024 && len(b.pix) <= 512<<10-s.retryBytes {
+		if s.prepareEdge == 0 && !cached && len(s.retryGlyphs) < 1024 && len(b.pix) <= 512<<10-s.retryBytes {
 			if s.retryGlyphs == nil {
 				s.retryGlyphs = make(map[glyphKey]bitmap)
 			}
@@ -704,11 +709,11 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 		a = s.ColorAtlas
 	}
 	// Never enlarge even a brand new atlas for a single oversized hint.
-	prepareEdge := 1024 // 1 MiB for coverage
+	prepareEdge := s.prepareEdge
 	if color {
 		prepareEdge = 256 // 256 KiB for an occasional line of emoji
 	}
-	if s.preparing && (w >= prepareEdge || h >= prepareEdge) {
+	if s.prepareEdge != 0 && max(w, h) >= min(1024, prepareEdge) {
 		s.failed++
 		return 0, 0, false
 	}
@@ -729,10 +734,17 @@ func (s *System) alloc(color bool, w, h int) (int, int, bool) {
 		for (w+1 > a.W || h+1 > a.H || a.W < least || a.H < least) && a.Grow() {
 		}
 	}
+	// A page paints icons and masks as well as its prepared text.
+	// Leave a quarter of the height for new shelves when we can.
+	// A single transient mask spilling on reveal would force the
+	// whole page to paint again, even on a perfect glyph cache hit.
+	if !color && a.W < prepareEdge && a.H < prepareEdge && a.FreeHeight() < a.H/4 {
+		a.GrowKeepingMasks()
+	}
 	if x, y, ok := a.Alloc(w, h); ok {
 		return x, y, true
 	}
-	if s.preparing {
+	if s.prepareEdge != 0 {
 		// The last display list can still be replayed before the next paint.
 		// Neither its glyphs nor its transient masks may move.
 		for a.W < prepareEdge && a.H < prepareEdge && a.GrowKeepingMasks() {

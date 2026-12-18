@@ -102,6 +102,10 @@ func (a *Atlas) Alloc(w, h int) (x, y int, ok bool) {
 	return a.alloc(&a.shelves, false, w, h)
 }
 
+// FreeHeight returns the height between the lasting and transient
+// shelves. Either end can still claim this space for a new row.
+func (a *Atlas) FreeHeight() int { return a.top - a.bottom }
+
 // AllocTransient is Alloc for a rectangle needed until ResetTransient.
 func (a *Atlas) AllocTransient(w, h int) (x, y int, ok bool) {
 	return a.alloc(&a.transient, true, w, h)

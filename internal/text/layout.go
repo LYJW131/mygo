@@ -623,7 +623,7 @@ type System struct {
 	wantSize    [2]image.Point
 	failed      int
 	prepareFull bool // stop reserving when the coverage atlas is full
-	preparing   bool // reserving glyphs between frames, not painting a scene
+	prepareEdge int  // coverage limit between frames, zero while painting
 	// outGlyphs, outRuns and outMasks are what the atlases left out since they
 	// last could have room: a glyph a frame draws a thousand times counts
 	// once in want, which sizes the atlas, and is rasterized once.
