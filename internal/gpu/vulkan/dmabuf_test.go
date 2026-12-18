@@ -467,18 +467,23 @@ func TestPreparedEffectsChangeOwnersOnce(t *testing.T) {
 	d.prepareEffects(effects)
 	for _, fx := range effects {
 		p := d.firstWindow.effects[fx.Effect]
-		if fx.Glyphs {
-			if p == nil || p.pipes[effectGlyph] == 0 || p.pipes[effectGlyph|effectTransformed] == 0 || p.pipes[0] != 0 || p.pipes[effectTransformed] != 0 {
-				t.Fatalf("wanted only the text variants of %s: %+v", fx.Name, p)
-			}
-			continue
-		}
 		if len(fx.SPIRV.Compiled) == 0 {
 			if p != nil {
 				t.Fatal("made a pipeline for an effect without a module")
 			}
-		} else if p == nil || p.pipes[0] == 0 || p.pipes[effectTransformed] == 0 {
-			t.Fatalf("missing prepared variant of %s: %+v", fx.Name, p)
+			continue
+		}
+		want := effectTransformed
+		if fx.Glyphs {
+			want |= effectGlyph
+		}
+		if p == nil || p.prepared != want {
+			t.Fatalf("missing prepared variant %d of %s", want, fx.Name)
+		}
+		for v, pipe := range p.pipes {
+			if (pipe != 0) != (effectVariant(v) == want) {
+				t.Fatalf("unexpected pipelines of %s: %v", fx.Name, p.pipes)
+			}
 		}
 	}
 	for _, blur := range []bool{false, true} {
@@ -487,14 +492,79 @@ func TestPreparedEffectsChangeOwnersOnce(t *testing.T) {
 		}
 	}
 	prepared := d.firstWindow.effects[e]
+	var owner *Renderer
 	for i := 0; i < 2; i++ {
 		r, err := New(&damageSurface{t: t})
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer r.Release()
+		if i == 0 {
+			owner = r
+		}
 		if got := r.formats[0].effects[e]; (got == prepared) != (i == 0) {
 			t.Fatalf("window %d: unexpected effect owner", i)
+		}
+	}
+	// Close while the worker can still be using the first window's
+	// modules. An outstanding job may reach the worker after the close.
+	owner.useFormat()
+	for e, p := range owner.cur.effects {
+		pipe, err := owner.effectPipeline(e, p.prepared&^effectTransformed)
+		if err != nil || pipe == 0 || !p.queued {
+			t.Fatalf("specializing %s: pipeline %d, queued %v, %v", e.Name, pipe, p.queued, err)
+		}
+	}
+	owner.Release()
+	if prepared.module != 0 {
+		t.Fatal("kept a closed window's shader module")
+	}
+	d.specializeEffect(prepared, formatB8G8R8A8Unorm)
+}
+
+// Hold a one-slot worker queue full. A draw must immediately have the
+// right pipeline, retry once there is room, and adopt the result.
+func TestPreparedEffectsDrawWhileSpecializing(t *testing.T) {
+	for _, v := range []effectVariant{0, effectGlyph} {
+		d := &device{}
+		w := &d.warmer
+		w.work = make(chan pipelineJob, 1)
+		w.queued = map[pipelineJob]bool{}
+		w.work <- pipelineJob{}
+		e := &scene.Effect{}
+		p := &effectPipe{prepared: v | effectTransformed}
+		p.pipes[p.prepared] = 123
+		r := Renderer{d: d, cur: &formatState{format: formatB8G8R8A8Unorm, effects: map[*scene.Effect]*effectPipe{e: p}}}
+		check := func(variant effectVariant, want uintptr) {
+			t.Helper()
+			got, err := r.effectPipeline(e, variant)
+			if err != nil || got != want {
+				t.Fatalf("variant %d: pipeline %d, %v; want %d", variant, got, err, want)
+			}
+		}
+		check(v, 123)
+		if p.queued {
+			t.Fatal("marked a dropped job queued")
+		}
+		<-w.work
+		check(p.prepared, 123)
+		if len(w.work) != 0 {
+			t.Fatal("a transformed draw requested a job")
+		}
+		check(v, 123)
+		if !p.queued || len(w.work) != 1 {
+			t.Fatal("no specialization queued")
+		}
+		job := <-w.work
+		if job.effect != p || job.key.format != r.cur.format {
+			t.Fatal("wrong effect or format")
+		}
+		delete(w.queued, job)
+		p.pipes[v] = 456
+		check(v, 456)
+		check(p.prepared, 123)
+		if len(w.work) != 0 {
+			t.Fatal("queued a duplicate specialization")
 		}
 	}
 }

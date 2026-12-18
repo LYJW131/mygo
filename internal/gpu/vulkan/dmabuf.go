@@ -671,14 +671,14 @@ func Prepare(p platform.DMABUFPresenter, ready func()) bool {
 	return false
 }
 
-// prepareEffects makes the usual window variants, including the one for
-// transformed layers during transitions. All other variants remain lazy.
+// prepareEffects makes one pipeline per hint. Its transform branch also
+// draws ordinary layers, so both can draw as soon as the window opens.
 func (d *device) prepareEffects(effects []scene.EarlyEffect) {
 	// Keep the main thread and the general pipeline running alongside
 	// the independent builds. Even a dozen hints can otherwise leave a
 	// fast machine drawing in memory for hundreds of milliseconds. Bound
 	// the number of driver calls and merge only after all workers finish.
-	lanes := min(len(effects), 6, max(1, runtime.GOMAXPROCS(0)-2))
+	lanes := min(len(effects), 6, runtime.GOMAXPROCS(0), max(1, runtime.NumCPU()-2))
 	parts := make([]formatState, lanes)
 	var group sync.WaitGroup
 	for i := range parts {
@@ -691,23 +691,21 @@ func (d *device) prepareEffects(effects []scene.EarlyEffect) {
 				if len(e.SPIRV.Compiled) == 0 {
 					continue
 				}
-				var base effectVariant
+				v := effectTransformed
 				if effects[j].Glyphs {
-					base = effectGlyph
+					v |= effectGlyph
 				}
-				for _, v := range []effectVariant{base, base | effectTransformed} {
-					if _, err := r.effectPipeline(e, v); err != nil {
-						// A hint must not leave even a working variant
-						// unusable. Let a real draw retry the failed one.
-						fmt.Fprintf(os.Stderr, "vulkan: preparing %s: %v\n", e.Name, err)
-						if p := f.effects[e]; p.module == 0 {
-							delete(f.effects, e)
-						} else {
-							p.err = nil
-						}
-						break
+				if _, err := r.effectPipeline(e, v); err != nil {
+					// Let a real draw retry a failed hint.
+					fmt.Fprintf(os.Stderr, "vulkan: preparing %s: %v\n", e.Name, err)
+					if p := f.effects[e]; p.module == 0 {
+						delete(f.effects, e)
+					} else {
+						p.err = nil
 					}
+					continue
 				}
+				f.effects[e].prepared = v
 			}
 		})
 	}

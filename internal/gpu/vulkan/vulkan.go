@@ -48,6 +48,7 @@ import (
 	"image"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -136,6 +137,7 @@ type formatState struct {
 
 func (f *formatState) releaseEffects(d *device) {
 	for _, p := range f.effects {
+		p.mu.Lock()
 		for _, pipe := range p.pipes {
 			if pipe != 0 {
 				call(d.vk.destroyPipeline, d.dev, pipe, 0)
@@ -143,7 +145,9 @@ func (f *formatState) releaseEffects(d *device) {
 		}
 		if p.module != 0 {
 			call(d.vk.destroyShaderModule, d.dev, p.module, 0)
+			p.module = 0
 		}
+		p.mu.Unlock()
 	}
 	f.effects = nil
 }
@@ -152,9 +156,12 @@ func (f *formatState) releaseEffects(d *device) {
 // drawn, one for each variant its batches need (effectVariant), or why it
 // has none.
 type effectPipe struct {
-	module uintptr
-	pipes  [numEffectVariants]uintptr
-	err    error
+	module   uintptr
+	pipes    [numEffectVariants]uintptr
+	err      error
+	mu       sync.Mutex // module lifetime during specialization
+	prepared effectVariant
+	queued   bool
 }
 
 // Renderer draws scenes with Vulkan. Its methods run on one goroutine at
@@ -885,6 +892,15 @@ func (r *Renderer) effectPipeline(e *scene.Effect, v effectVariant) (uintptr, er
 		if p.err != nil {
 			p.err = &errEffect{p.err}
 		}
+	}
+	// kTransformed tests the instance before transforming it. Use the
+	// prepared pipeline until its smaller specialization is ready (#2955).
+	// Glyph and corner variants must still match exactly.
+	if p.prepared != 0 && v == p.prepared&^effectTransformed {
+		if !p.queued {
+			p.queued = r.d.requestPipeline(pipelineJob{key: pipeKey{format: f.format}, effect: p})
+		}
+		return or(atomic.LoadUintptr(&p.pipes[v]), p.pipes[p.prepared]), p.err
 	}
 	if p.err != nil || p.pipes[v] != 0 {
 		return p.pipes[v], p.err

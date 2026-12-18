@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/egoist/mygo/internal/gpu"
@@ -67,11 +68,18 @@ var classConstants = [gpu.NumClasses][8]bool{
 	gpu.ClassImage:    {7: true},
 }
 
+// A pipelineJob builds a device-wide specialization, or a window's
+// untransformed variant of a prepared effect.
+type pipelineJob struct {
+	key    pipeKey
+	effect *effectPipe
+}
+
 // warmer is the device's worker making pipelines, and what it made.
 type warmer struct {
 	mu      sync.Mutex
-	queued  map[pipeKey]bool
-	work    chan pipeKey
+	queued  map[pipelineJob]bool
+	work    chan pipelineJob
 	wg      sync.WaitGroup
 	closed  bool
 	warmed  map[uint32]bool // the formats whose likely pipelines were asked for
@@ -253,25 +261,34 @@ func (d *device) warm(format uint32) {
 // for, starting the worker the first time. It never blocks: a full queue
 // drops the request, which the next frame makes again.
 func (d *device) enqueue(k pipeKey) {
-	w := &d.warmer
 	d.mu.Lock()
 	_, made := d.pipelines[k]
 	d.mu.Unlock()
+	if !made {
+		d.requestPipeline(pipelineJob{key: k})
+	}
+}
+
+// requestPipeline returns whether the single worker accepted the job.
+func (d *device) requestPipeline(k pipelineJob) bool {
+	w := &d.warmer
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if made || w.closed || w.queued[k] {
-		return
+	if w.closed || w.queued[k] {
+		return false
 	}
 	if w.work == nil {
-		w.queued = map[pipeKey]bool{}
-		w.work = make(chan pipeKey, 128)
+		w.queued = map[pipelineJob]bool{}
+		w.work = make(chan pipelineJob, 128)
 		w.wg.Add(1)
 		go d.pipelineWorker()
 	}
 	select {
 	case w.work <- k:
 		w.queued[k] = true
+		return true
 	default:
+		return false
 	}
 }
 
@@ -287,7 +304,11 @@ func (d *device) pipelineWorker() {
 		if closed {
 			return
 		}
-		d.buildPipeline(k)
+		if k.effect != nil {
+			d.specializeEffect(k.effect, k.key.format)
+		} else {
+			d.buildPipeline(k.key)
+		}
 		w.mu.Lock()
 		delete(w.queued, k)
 		idle := len(w.queued) == 0
@@ -434,6 +455,27 @@ func (d *device) newEffectPipeline(fs uintptr, format uint32, v effectVariant) (
 	// kTransformed, kContinuous and kGlyph are 0, 1 and 5 (shader.glsl).
 	spec := [8]uint32{on(effectTransformed), on(effectContinuous), 1, 1, 1, on(effectGlyph), 1, 1}
 	return d.newPipeline(fs, &spec, format, blendOver, false)
+}
+
+// specializeEffect never makes the drawing thread wait. Release takes
+// the same lock to retire the module, so queued work for a closed window
+// is harmless and a compile already using it can finish.
+func (d *device) specializeEffect(p *effectPipe, format uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.module == 0 {
+		return
+	}
+	v := p.prepared &^ effectTransformed
+	pipe, err := d.newEffectPipeline(p.module, format, v)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "vulkan: specializing an effect: %v, using the prepared pipeline\n", err)
+		return
+	}
+	atomic.StoreUintptr(&p.pipes[v], pipe)
+	d.mu.Lock()
+	d.cacheSaveDirty = true
+	d.mu.Unlock()
 }
 
 // passPipe returns the pipeline of the down pass, or the blur pass, into
