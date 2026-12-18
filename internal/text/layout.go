@@ -1451,7 +1451,12 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 // cuts none, and they fit p's width, or p does not wrap them.
 func alike(l *Layout, p Params) bool {
 	q := l.Params
-	if q.MaxLines > 0 || unwrappedParams(q) != unwrappedParams(p) || !p.NoWrap && p.Width > 0 && l.Width > p.Width {
+	// The width of a clipped label determines its ellipsis. A complete
+	// single line can instead reuse the shaping from its measurement pass.
+	if q.MaxLines > 0 && (q.MaxLines != 1 || l.Truncated) {
+		return false
+	}
+	if unwrappedParams(q) != unwrappedParams(p) || !p.NoWrap && p.Width > 0 && l.Width > p.Width {
 		return false
 	}
 	for _, line := range l.Lines {

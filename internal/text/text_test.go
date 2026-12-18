@@ -3086,7 +3086,10 @@ func TestLayoutUnwrappedAtWidths(t *testing.T) {
 		{"centered, not wrapped", Params{Text: "Forest in the rain, and the sea", Style: style, Align: Center, NoWrap: true}, true},
 		{"no wrap", Params{Text: "Forest in the rain, and the sea", Style: style, NoWrap: true}, true},
 		{"justified", Params{Text: "Forest in the rain", Style: style, Justify: true}, true},
-		{"cut", Params{Text: "Forest in the rain", Style: style, MaxLines: 1}, false},
+		{"single line", Params{Text: "Forest in the rain", Style: style, MaxLines: 1}, true},
+		{"centered single line", Params{Text: "音質 24bit/48kHz", Style: style, MaxLines: 1, Align: Center}, true},
+		{"cut", Params{Text: "Forest in the rain, and the sea at dusk", Style: style, MaxLines: 1}, false},
+		{"newline", Params{Text: "Forest\nin the rain", Style: style, MaxLines: 1}, false},
 		{"wrapping", Params{Text: "Forest in the rain, and the sea at dusk", Style: style}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -3310,4 +3313,22 @@ func TestSpanMargin(t *testing.T) {
 		Spans: EncodeSpans([]Span{{End: 5}, {End: 9, MarginLeft: m, MarginLogical: true}, {End: 12}})})
 	rtlPlain := s.Layout(Params{Text: "שלום עולם זה", Style: Style{Size: 14}})
 	moves("right to left", rtl, rtlPlain, map[int]float32{11: 0, 8: 0, 5: 0, 4: m, 0: m})
+}
+
+// The ellipsis is width-dependent. In either direction along the
+// widths, compare reusing the last label with laying it out anew.
+func TestResizeSingleLineThroughEllipsis(t *testing.T) {
+	s := newSystem()
+	for _, sample := range []string{"A longer line", "日本語と数字 0123", "first\nsecond", "a\u2028b", "  long words  "} {
+		p := Params{Text: sample, Style: Style{Size: 16}, MaxLines: 1, Align: Center, Ellipsis: "…"}
+		var prior *Layout
+		for _, p.Width = range []float32{0, 42, 100, 400, 205, 51, 8, 750} {
+			got := s.LayoutFrom(prior, p)
+			want := &s.layout(p).layout
+			if !sameLayout(got, want) || got.Truncated != want.Truncated {
+				t.Errorf("wrong label at %g for %q, truncated %v (want %v)", p.Width, sample, got.Truncated, want.Truncated)
+			}
+			prior = got
+		}
+	}
 }
