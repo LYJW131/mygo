@@ -15,8 +15,10 @@ import (
 // exported as DMA-BUFs, take allocations of their own.
 
 const (
-	blockSize     = 16 << 20 // the size of a block of device memory
-	dedicatedSize = 4 << 20  // images this large take memory of their own
+	blockSize         = 16 << 20 // the size of a block of device memory
+	dedicatedSize     = 4 << 20  // images this large take memory of their own
+	maxImagePool      = 8        // maximum recycled transient canvas/blur images kept warm
+	maxImagePoolBytes = 64 << 20 // total VRAM budget for recycled canvas/blur images
 )
 
 // allocation is memory bound to an image or a buffer: a span of a block,
@@ -185,7 +187,11 @@ type vkImage struct {
 	al        allocation
 	w, h      int
 	format    uint32
+	usage     uint32
 	layout    uint32
+	// poolable tells that the image is a transient color/blur render target
+	// that can be recycled once its frame fence completes.
+	poolable bool
 	// shared tells that the image is a window's DMA-BUF, which the
 	// toolkit and the compositor read between frames: the queue family
 	// of other APIs and processes owns it then (Renderer.share).
@@ -193,15 +199,26 @@ type vkImage struct {
 }
 
 // newImage makes an image of w×h pixels of format, in optimal tiling, for
-// usage, from the renderer's memory.
+// usage, from the renderer's memory, reusing a fence-completed pooled image of
+// the exact same dimensions, format, and usage when available.
 func (r *Renderer) newImage(w, h int, format, usage uint32) (*vkImage, error) {
 	if w <= 0 || h <= 0 || w > r.d.maxImage || h > r.d.maxImage {
 		return nil, errors.New("vulkan: no image of that size")
 	}
+	if usage&imageUsageColor != 0 {
+		for i := len(r.imagePool) - 1; i >= 0; i-- {
+			im := r.imagePool[i]
+			if im.w == w && im.h == h && im.format == format && im.usage == usage {
+				r.imagePool = append(r.imagePool[:i], r.imagePool[i+1:]...)
+				r.imagePoolBytes -= im.al.size
+				return im, nil
+			}
+		}
+	}
 	d := r.d
 	ci := imageCreateInfo{sType: stImageCreateInfo, imageType: imageType2D, format: format, extent: extent3D{uint32(w), uint32(h), 1},
 		mipLevels: 1, arrayLayers: 1, samples: sampleCount1, tiling: imageTilingOptimal, usage: usage}
-	im := &vkImage{w: w, h: h, format: format}
+	im := &vkImage{w: w, h: h, format: format, usage: usage, poolable: usage&imageUsageColor != 0}
 	if err := check("vkCreateImage", call(d.vk.createImage, d.dev, uintptr(unsafe.Pointer(&ci)), 0, uintptr(unsafe.Pointer(&im.img)))); err != nil {
 		return nil, err
 	}
@@ -247,6 +264,26 @@ func (r *Renderer) destroyImage(im *vkImage) {
 	*im = vkImage{}
 }
 
+// recycleImage returns a fence-completed render-target image to the bounded
+// reuse pool, or destroys it immediately if non-poolable or oversized.
+func (r *Renderer) recycleImage(im *vkImage) {
+	if im == nil || im.img == 0 {
+		return
+	}
+	if !im.poolable || im.shared || im.al.size > maxImagePoolBytes {
+		r.destroyImage(im)
+		return
+	}
+	for len(r.imagePool) >= maxImagePool || r.imagePoolBytes+im.al.size > maxImagePoolBytes {
+		old := r.imagePool[0]
+		r.imagePool = r.imagePool[1:]
+		r.imagePoolBytes -= old.al.size
+		r.destroyImage(old)
+	}
+	r.imagePool = append(r.imagePool, im)
+	r.imagePoolBytes += im.al.size
+}
+
 // drop frees im once the frames in flight are done with it, without
 // waiting for them: with the frame being recorded's slot, or the last
 // submitted's, which the queue finishes after those before, or at once
@@ -259,7 +296,7 @@ func (r *Renderer) drop(im *vkImage) {
 	if !r.recording {
 		i = (r.slot + ringSize - 1) % ringSize
 		if !r.slots[i].busy {
-			r.destroyImage(im)
+			r.recycleImage(im)
 			return
 		}
 	}
@@ -389,9 +426,14 @@ func (r *Renderer) uploadImage(im *vkImage, pix []byte, stride, bpp int, rects [
 		if err != nil {
 			return err
 		}
-		for y := range rc.h {
-			at := (rc.y+y)*stride + rc.x*bpp
-			copy(dst[y*row:(y+1)*row], pix[at:at+row])
+		if rc.x == 0 && row == stride {
+			start := rc.y * stride
+			copy(dst[:row*rc.h], pix[start:start+row*rc.h])
+		} else {
+			for y := range rc.h {
+				at := (rc.y+y)*stride + rc.x*bpp
+				copy(dst[y*row:(y+1)*row], pix[at:at+row])
+			}
 		}
 		r.scratch.copy = bufferImageCopy{offset: off, aspect: aspectColor, layers: 1,
 			imageOffset: offset3D{int32(rc.dx), int32(rc.dy), 0}, imageExtent: extent3D{uint32(rc.w), uint32(rc.h), 1}}

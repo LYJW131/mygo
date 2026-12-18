@@ -26,6 +26,9 @@ type Context struct {
 	waiting                  []uint32
 	// The pixel store's unpacking, which uploads read Go's pixels by.
 	unpackAlign, unpackRow int32
+	// fb caches the currently bound framebuffer number to avoid synchronous
+	// gl.getParameter(FRAMEBUFFER_BINDING) round-trips in blurImage.
+	fb uint32
 	// scratch is a Uint8Array that Go's bytes are copied into for WebGL
 	// to read, grown as needed.
 	scratch js.Value
@@ -98,7 +101,7 @@ func (c *Context) Renew() {
 	c.id = lastID
 	c.parallel = !c.v.Call("getExtension", "KHR_parallel_shader_compile").IsNull()
 	c.dual = c.subpixel && !c.v.Call("getExtension", "WEBGL_blend_func_extended").IsNull()
-	c.unpackAlign, c.unpackRow = 4, 0
+	c.unpackAlign, c.unpackRow, c.fb = 4, 0, 0
 }
 
 // ID returns the context's number, which changes with Renew.
@@ -235,13 +238,12 @@ func programLog(p uint32) string { return call("getProgramInfoLog", object(p)).S
 func glGetError() uint32 { return uint32(call("getError").Int()) }
 
 func glGetIntegerv(param uint32, data *int32) {
-	v := call("getParameter", param)
-	switch param {
-	case glFramebufferBinding:
-		*data = int32(number(v))
-	default:
-		*data = int32(v.Int())
+	if param == glFramebufferBinding {
+		*data = int32(cur.fb)
+		return
 	}
+	v := call("getParameter", param)
+	*data = int32(v.Int())
 }
 
 func glCreateShader(typ uint32) uint32 { return name(call("createShader", typ)) }
@@ -309,7 +311,14 @@ func glDeleteBuffers(n int32, buffers *uint32)     { deleteObjects("deleteBuffer
 func glGenTextures(n int32, out *uint32)           { genObjects("createTexture", n, out) }
 func glDeleteTextures(n int32, textures *uint32)   { deleteObjects("deleteTexture", n, textures) }
 func glGenFramebuffers(n int32, out *uint32)       { genObjects("createFramebuffer", n, out) }
-func glDeleteFramebuffers(n int32, fbs *uint32)    { deleteObjects("deleteFramebuffer", n, fbs) }
+func glDeleteFramebuffers(n int32, fbs *uint32) {
+	for _, id := range unsafe.Slice(fbs, int(n)) {
+		if id != 0 && id == cur.fb {
+			cur.fb = 0
+		}
+	}
+	deleteObjects("deleteFramebuffer", n, fbs)
+}
 
 func glBufferData(target uint32, size int, data unsafe.Pointer, usage uint32) {
 	if data == nil {
@@ -371,7 +380,12 @@ func glDisable(capability uint32)         { call("disable", capability) }
 func glBlendFunc(src, dst uint32)         { call("blendFunc", src, dst) }
 func glClearColor(r, g, b, a float32)     { call("clearColor", r, g, b, a) }
 func glClear(mask uint32)                 { call("clear", mask) }
-func glBindFramebuffer(target, fb uint32) { call("bindFramebuffer", target, object(fb)) }
+func glBindFramebuffer(target, fb uint32) {
+	if target == glFramebuffer || target == glDrawFramebuffer {
+		cur.fb = fb
+	}
+	call("bindFramebuffer", target, object(fb))
+}
 func glCheckFramebufferState(target uint32) uint32 {
 	return uint32(call("checkFramebufferStatus", target).Int())
 }

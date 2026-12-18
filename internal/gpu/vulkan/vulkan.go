@@ -196,9 +196,11 @@ type Renderer struct {
 	canvases map[uint64]*canvasTexture
 	// blurred are the images of the images the frame draws blurred, the
 	// first used of them, and blurTmp those their passes go through.
-	blurred []*vkImage
-	used    int
-	blurTmp [2]*vkImage
+	blurred        []*vkImage
+	used           int
+	blurTmp        [2]*vkImage
+	imagePool      []*vkImage
+	imagePoolBytes uint64
 	// buildErr is what went wrong in the builder's callbacks.
 	buildErr error
 
@@ -317,7 +319,7 @@ func (r *Renderer) waitSlot(i int) error {
 		}
 	}
 	for _, im := range s.garbage {
-		r.destroyImage(im)
+		r.recycleImage(im)
 	}
 	clear(s.garbage)
 	s.garbage = s.garbage[:0]
@@ -1457,6 +1459,10 @@ func (r *Renderer) releaseImages() {
 		r.destroyImage(r.blurTmp[i])
 		r.blurTmp[i] = nil
 	}
+	for _, im := range r.imagePool {
+		r.destroyImage(im)
+	}
+	r.imagePool, r.imagePoolBytes = nil, 0
 	for i := range r.formats {
 		for j := range r.formats[i].backdrop {
 			r.destroyImage(r.formats[i].backdrop[j])
