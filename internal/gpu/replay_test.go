@@ -214,3 +214,60 @@ func TestReplayNeedsTheDiffersScene(t *testing.T) {
 		t.Errorf("NoReplay replayed %d ops", n)
 	}
 }
+
+// A fading layer is drawn between two frame builds. Its scratch must be
+// returned before the next frame replays the parts that did not change.
+func TestCanvasScratchPreservesReplay(t *testing.T) {
+	s := gputest.BoxesScene(640, 400, 40, false)
+	layer := gputest.BoxesScene(640, 400, 10, false)
+	for i := range layer.Ops {
+		layer.Ops[i].Rect.Y += 12
+	}
+	frame := &Builder{Differ: &scene.Differ{Reach: 2}}
+	var canvas, whole Builder
+	for i := range 3 {
+		if i == 2 {
+			err := canvas.WithFrameScratch(frame, func() error {
+				canvas.Build(layer, nil)
+				if &canvas.Instances[0] != &frame.rp.last[0] {
+					t.Fatal("the layer did not reuse the idle frame buffer")
+				}
+				return nil
+			})
+			if err != nil || canvas.Instances != nil {
+				t.Fatalf("canvas kept borrowed storage after drawing: %v", err)
+			}
+		}
+		s.Ops[1].Color.R++
+		frame.Differ.Diff(s)
+		frame.Build(s, nil)
+		whole.Build(s, nil)
+		requireSameBuild(t, "after canvas", frame, &whole)
+		frame.Differ.Remember(s)
+	}
+	if frame.Replayed == 0 {
+		t.Fatal("expected unchanged operations to replay")
+	}
+}
+
+// An interrupted canvas cannot retain a reference to a later main frame.
+func TestCanvasScratchAfterDrawError(t *testing.T) {
+	var frame, canvas Builder
+	frame.rp.last = make([]Instance, 1)
+	errDraw := fmt.Errorf("interrupted")
+	for _, n := range []int{1, 2} {
+		err := canvas.WithFrameScratch(&frame, func() error {
+			canvas.Instances = append(canvas.Instances, make([]Instance, n)...)
+			return errDraw
+		})
+		if err != errDraw || canvas.sharedMasks {
+			t.Fatalf("draw error %v, still sharing masks %v", err, canvas.sharedMasks)
+		}
+		if n == 1 && canvas.Instances != nil {
+			t.Fatal("canvas kept borrowed storage")
+		}
+		if n == 2 && (len(canvas.Instances) != n || &canvas.Instances[0] == &frame.rp.last[0]) {
+			t.Fatal("canvas did not keep its own storage after growing")
+		}
+	}
+}

@@ -928,6 +928,26 @@ func (b *Builder) markEnclosing(s *scene.Scene) {
 // Release frees the retained clipping resources and instance buffers.
 func (b *Builder) Release() { *b = Builder{} }
 
+// WithFrameScratch lends a canvas builder the frame's masks and idle instance
+// buffer while draw builds and submits the canvas, before the frame's Build.
+// The next startReplay swaps the current Instances into rp.last, overwriting
+// this older buffer as it builds the new frame. Never lend the current one.
+func (b *Builder) WithFrameScratch(frame *Builder, draw func() error) error {
+	b.ShareMasks(frame)
+	var borrowed int
+	if b.Instances == nil && b.Differ == nil {
+		b.Instances = frame.rp.last[:0]
+		borrowed = cap(b.Instances)
+	}
+	err := draw()
+	// A canvas that outgrew the loan now owns separate storage.
+	if borrowed != 0 && cap(b.Instances) == borrowed {
+		b.Instances = nil
+	}
+	b.ReturnMasks(frame)
+	return err
+}
+
 // ShareMasks borrows from's clip mask cache for an offscreen Build pass on the
 // same frame so canvas layers reuse clip masks already rasterized by the main
 // scene (and vice versa). Call ReturnMasks after Build completes.

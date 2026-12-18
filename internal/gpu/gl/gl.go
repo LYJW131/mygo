@@ -1213,9 +1213,9 @@ func (r *Renderer) drawCanvas(c *scene.Image) error {
 		}
 	}
 	t.b.Classes, t.b.NoClasses, t.b.Opaque, t.b.NoJoin = r.b.Classes, r.b.NoClasses, r.b.Opaque, r.b.NoJoin
-	t.b.ShareMasks(&r.b)
-	err := r.drawScene(cs, &t.b)
-	t.b.ReturnMasks(&r.b)
+	err := t.b.WithFrameScratch(&r.b, func() error {
+		return r.drawScene(cs, &t.b)
+	})
 	if err != nil {
 		return err
 	}
