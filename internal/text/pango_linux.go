@@ -464,7 +464,8 @@ type pangoEngine struct {
 	// desktop's settings (setFontRendering), as GTK has its labels draw.
 	antialias, hintStyle, subpixels int32
 	// languages are the PangoLanguages of tags.
-	languages map[string]uintptr
+	languages       map[string]uintptr
+	metricsLanguage uintptr
 	// hanFamilies are the families fontconfig picks for the languages
 	// writing Han, by language and generic family (hanFamily).
 	hanFamilies map[[2]string]string
@@ -529,6 +530,13 @@ func (e *pangoEngine) applyOptions() {
 	l.cairoFontOptionsDestroy(opts)
 	if l.contextSetRoundPositions != nil {
 		l.contextSetRoundPositions(e.context, int32(gTrue))
+	}
+}
+
+func (e *pangoEngine) setMetricsLanguage(tag string) {
+	e.metricsLanguage = 0
+	if tag != "" {
+		e.metricsLanguage = e.language(tag)
 	}
 }
 
@@ -784,7 +792,10 @@ func (e *pangoEngine) fontOf(font uintptr) *Font {
 			}
 		}
 	}
-	if m := l.fontGetMetrics(font, 0); m != 0 {
+	// PangoCairo caches metrics by the language's sample text. Use
+	// the interface language to share the metrics the layout needs.
+	// Only the unused approximate widths depend on the sample.
+	if m := l.fontGetMetrics(font, e.metricsLanguage); m != 0 {
 		f.Ascent = float32(l.metricsGetAscent(m)) / pangoScale
 		f.Descent = float32(l.metricsGetDescent(m)) / pangoScale
 		// Hinted metrics are whole pixels (DIPs), rounded up.

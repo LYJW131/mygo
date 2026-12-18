@@ -90,6 +90,45 @@ func TestPangoHanPunctBetweenLatin(t *testing.T) {
 	}
 }
 
+// PangoCairo lays out a sample on the first query for a language.
+// Observe the real requests across a locale change and a reused window.
+func TestPangoMetricsUseTheWindowLanguage(t *testing.T) {
+	s := newSystem()
+	defer s.CloseEngine()
+	s.SetLanguage("zh-Hans")
+	e, ok := s.engine().(*pangoEngine)
+	if !ok {
+		t.Skip("Pango unavailable")
+	}
+	get := pangoLib.fontGetMetrics
+	defer func() { pangoLib.fontGetMetrics = get }()
+	var want uintptr
+	calls := 0
+	pangoLib.fontGetMetrics = func(font, lang uintptr) uintptr {
+		calls++
+		if lang != want {
+			t.Errorf("metrics requested in another language for %q", s.lang)
+		}
+		return get(font, lang)
+	}
+	check := func(size float32) {
+		t.Helper()
+		calls = 0
+		s.Layout(Params{Text: "Music 音楽", Style: Style{Size: size}})
+		if calls == 0 {
+			t.Fatal("expected metrics of a new font")
+		}
+	}
+	want = e.language("zh-Hans")
+	check(13)
+	s.SetLanguage("ja")
+	want = e.language("ja")
+	check(19)
+	s.Reuse()
+	want = 0
+	check(27)
+}
+
 // A flex item may give text exactly the width of its unconstrained
 // layout. Kerning in strings such as "11" must not make Pango wrap it.
 func TestPangoLayoutAtMeasuredWidth(t *testing.T) {
