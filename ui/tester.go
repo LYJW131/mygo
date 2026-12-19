@@ -933,6 +933,24 @@ func (t *Tester) Image() *image.RGBA {
 	return out
 }
 
+// ImageRegion is the part of Image inside rect, in device pixels, keeping
+// the frame's coordinates. It avoids drawing unrelated pixels when the
+// scene permits it. A web view or a nonlocal effect may need a full render.
+func (t *Tester) ImageRegion(rect image.Rectangle) *image.RGBA {
+	s := t.h.last
+	if s == nil {
+		return image.NewRGBA(image.Rectangle{})
+	}
+	rect = rect.Intersect(image.Rect(0, 0, s.Width, s.Height))
+	if rect.Empty() {
+		return image.NewRGBA(image.Rectangle{})
+	}
+	if len(t.h.plat.placed) != 0 {
+		return t.Image().SubImage(rect).(*image.RGBA)
+	}
+	return raster.RenderRegion(s, rect)
+}
+
 // SetFocused gives the window the keyboard or takes it away, as when the
 // user switches to another window: the element with the focus loses it,
 // and has it again as the window does, and the modifiers HoldModifiers

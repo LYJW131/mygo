@@ -196,6 +196,27 @@ func testRedraws(t *testing.T, effects bool) {
 	}
 }
 
+func TestRenderRegionMatchesWhole(t *testing.T) {
+	m := newSceneMaker(6)
+	for i := range 40 {
+		m.effects = i%2 != 0
+		s := m.scene()
+		got, full := NewImage(s.Width, s.Height), NewImage(s.Width, s.Height)
+		Render(full, s)
+		box := image.Rect(s.Width/3, s.Height/4, s.Width*2/3, s.Height*3/4)
+		drawRegion(got, s, box)
+		if !m.effects && got.Pix[3] != 0 {
+			t.Fatalf("scene %d: drew the opaque background outside %v", i, box)
+		}
+		for y := box.Min.Y; y < box.Max.Y; y++ {
+			lo, hi := y*got.Stride+box.Min.X*4, y*got.Stride+box.Max.X*4
+			if !bytes.Equal(got.Pix[lo:hi], full.Pix[lo:hi]) {
+				t.Fatalf("scene %d: %v differs at row %d", i, box, y)
+			}
+		}
+	}
+}
+
 func TestRendererSkipsUnchangedScenes(t *testing.T) {
 	m := newSceneMaker(1)
 	s := m.scene()

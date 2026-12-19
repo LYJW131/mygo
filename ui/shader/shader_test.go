@@ -394,6 +394,50 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	mustPanic("other shader", "not a uniform variable of the values' shader", func() { v.Float(other.Uniform("Split"), 1) })
 }
 
+func TestImageRegionBackdrop(t *testing.T) {
+	for _, tc := range []struct {
+		sample string
+		blur   float32
+	}{
+		{"backdropAt(pos)", 0},
+		{"backdropAt(pos - vec2(32, 0))", 0},
+		{"backdropSample(pos - vec2(0.25, 0))", 0},
+		{"backdropAt(pos)", 3},
+	} {
+		s := shader.MustCompile("package main\nfunc Fragment(dst vec4, pos vec2) vec4 { return " + tc.sample + " }\n")
+		tt := ui.NewTester(func() {
+			ui.Row().Style(style.Width(100), style.Height(60)).Children(func() {
+				ui.Box().Style(style.Width(50), style.Height(60), style.Background(style.RGB(255, 0, 0)))
+				ui.Box().Style(style.Width(50), style.Height(60), style.Background(style.RGB(0, 0, 255))).Draw(func(p *ui.Painter, r ui.Rect) {
+					s.Draw(p, ui.Rect{X: r.X - 40, Y: r.Y + 5, W: 80, H: 50}, shader.Options{BackdropBlur: tc.blur})
+				})
+			})
+		}, 100, 60)
+		for _, scale := range []int{1, 2} {
+			tt.SetScale(float32(scale))
+			full := tt.Image()
+			for _, box := range []image.Rectangle{
+				image.Rect(50*scale, 20*scale, 56*scale, 40*scale),
+				image.Rect(-4, -4, 15, 15), image.Rect(300, 300, 301, 301),
+			} {
+				got := tt.ImageRegion(box)
+				want := box.Intersect(full.Bounds())
+				if got.Bounds() != want {
+					t.Fatalf("bounds = %v, want %v", got.Bounds(), want)
+				}
+				for y := want.Min.Y; y < want.Max.Y; y++ {
+					for x := want.Min.X; x < want.Max.X; x++ {
+						if a, b := got.RGBAAt(x, y), full.RGBAAt(x, y); a != b {
+							t.Fatalf("%v at scale %d, (%d,%d): %v, whole %v", tc, scale, x, y, a, b)
+						}
+					}
+				}
+			}
+		}
+		tt.Close()
+	}
+}
+
 // A shader reads what the window drew behind it, blurred as asked, from
 // Draw and from an element's effect.
 func TestBackdrop(t *testing.T) {

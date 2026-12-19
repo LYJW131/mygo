@@ -51,6 +51,7 @@ func TestTesterWebViewPage(t *testing.T) {
 		})
 	}, 300, 200)
 	img := tt.Image()
+	part := tt.ImageRegion(image.Rect(65, 40, 220, 120))
 	for _, c := range []struct {
 		x, y int
 		want color.RGBA
@@ -64,6 +65,9 @@ func TestTesterWebViewPage(t *testing.T) {
 	} {
 		if got := img.RGBAAt(c.x, c.y); !near(got, c.want) {
 			t.Errorf("at %d,%d: %v, want %v", c.x, c.y, got, c.want)
+		}
+		if image.Pt(c.x, c.y).In(part.Bounds()) && part.RGBAAt(c.x, c.y) != img.RGBAAt(c.x, c.y) {
+			t.Errorf("web view differs in region at %d,%d", c.x, c.y)
 		}
 	}
 	if got := tt.WebViewAt(ui.Point{X: 70, Y: 45}); got != page {

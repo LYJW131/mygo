@@ -589,7 +589,12 @@ type pixels struct {
 	// shader.BackdropImage, the texels of bd.
 	backdrop bool
 	bd       sync.Once
+	track    func(int, int)
 }
+
+// TrackBackdrop lets the region renderer detect reads outside its pixels.
+// Only used with unblurred backdrops, whose texels are frame pixels.
+func (x *pixels) TrackBackdrop(read func(int, int)) { x.track = read }
 
 func (x *pixels) Begin(op *scene.EffectOp, rect scene.Rect, radii [4]float32) {
 	x.rect = rect
@@ -626,7 +631,14 @@ func (x *pixels) Color(px, py float32, b *scene.BackdropImage) [4]float32 {
 	if x.backdrop && b != nil {
 		// The first color's backdrop, every color's, which cores ask for
 		// at once.
-		x.bd.Do(func() { x.in.Images[shader.BackdropImage] = backdropTexels{b} })
+		x.bd.Do(func() {
+			t := backdropTexels{b}
+			if x.track != nil {
+				x.in.Images[shader.BackdropImage] = trackedBackdrop{t, x.track}
+			} else {
+				x.in.Images[shader.BackdropImage] = t
+			}
+		})
 	}
 	c, ok := x.prog.Color(&x.in, [4]float32{px, py, 0, 1}, (px-x.rect.X)/x.scale, (py-x.rect.Y)/x.scale)
 	if !ok {
@@ -643,6 +655,16 @@ type backdropTexels struct{ b *scene.BackdropImage }
 func (t backdropTexels) Size() (int, int) { return t.b.W, t.b.H }
 
 func (t backdropTexels) At(x, y int) [4]float32 { return [4]float32(t.b.Pix[4*(y*t.b.W+x):][:4]) }
+
+type trackedBackdrop struct {
+	backdropTexels
+	read func(int, int)
+}
+
+func (t trackedBackdrop) At(x, y int) [4]float32 {
+	t.read(x+t.b.Area.Min.X, y+t.b.Area.Min.Y)
+	return t.backdropTexels.At(x, y)
+}
 
 // sceneImage is an image of a scene as the interpreter reads it.
 type sceneImage struct{ img *scene.Image }
