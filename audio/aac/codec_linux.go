@@ -14,7 +14,7 @@ import (
 	"github.com/egoist/mygo/audio/mp4"
 )
 
-// On Linux, raw AAC-LC packets are decoded through GStreamer (avdec_aac or
+// On Linux, raw AAC packets are decoded through GStreamer (avdec_aac or
 // faad), avoiding the LGPL go-aac dependency just as macOS uses AudioToolbox
 // and Windows uses Media Foundation.
 
@@ -125,15 +125,15 @@ func gstAACGError(gerr uintptr) string {
 }
 
 type linuxCodec struct {
+	aacConfig
 	mu   sync.Mutex
-	cfg  aacConfig
 	desc string
 	pipe uintptr
 	src  uintptr
 	sink uintptr
 }
 
-// NewCodec returns a decoder of raw AAC-LC packets configured by an
+// NewCodec returns a decoder of raw AAC packets configured by an
 // AudioSpecificConfig, backed by GStreamer on Linux.
 func NewCodec(asc []byte) (mp4.Codec, error) {
 	cfg, err := parseASC(asc)
@@ -157,9 +157,9 @@ func NewCodec(asc []byte) (mp4.Codec, error) {
 		"appsrc name=src format=time caps=\"audio/mpeg,mpegversion=4,stream-format=raw,rate=%d,channels=%d,codec_data=(buffer)%s\""+
 			" ! %s ! audioconvert ! audio/x-raw,format=F32LE,rate=%d,channels=2,layout=interleaved"+
 			" ! appsink name=sink sync=false max-buffers=8",
-		cfg.rate, cfg.channels, hex.EncodeToString(asc), dec, cfg.rate,
+		cfg.rate, cfg.channels, hex.EncodeToString(asc), dec, cfg.SampleRate(),
 	)
-	c := &linuxCodec{cfg: cfg, desc: desc}
+	c := &linuxCodec{aacConfig: cfg, desc: desc}
 	if err := c.start(); err != nil {
 		return nil, err
 	}
@@ -223,10 +223,6 @@ func (c *linuxCodec) close() {
 	c.stopLocked()
 	c.mu.Unlock()
 }
-
-func (c *linuxCodec) SampleRate() int   { return c.cfg.rate }
-func (c *linuxCodec) Preroll() int      { return 1 }
-func (c *linuxCodec) PacketFrames() int { return FrameLength }
 
 func (c *linuxCodec) Reset() {
 	c.mu.Lock()

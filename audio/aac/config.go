@@ -9,8 +9,32 @@ import (
 var adtsRates = [...]int{96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350}
 
 type aacConfig struct {
-	rate     int
-	channels int
+	rate, channels int // AAC-LC core, before SBR and parametric stereo
+	sbrRate        int
+	ps             bool
+}
+
+func (c aacConfig) SampleRate() int { return max(c.rate, c.sbrRate) }
+
+func (c aacConfig) outputChannels() int {
+	if c.ps {
+		return 2
+	}
+	return c.channels
+}
+
+func (c aacConfig) PacketFrames() int { return FrameLength * c.SampleRate() / c.rate }
+
+func (c aacConfig) Preroll() int {
+	if c.ps {
+		// PS headers and differentially coded parameters span packets.
+		return 10
+	}
+	if c.sbrRate != 0 {
+		// Warm the SBR filters and stereo synthesis as well as the LC overlap.
+		return 3
+	}
+	return 1
 }
 
 // heaacWaveInfo is the fixed portion of MF_MT_USER_DATA for raw AAC input.
@@ -35,23 +59,7 @@ func parseASC(asc []byte) (aacConfig, error) {
 		}
 		objectType = 32 + extension
 	}
-	if objectType == 5 || objectType == 29 {
-		return aacConfig{}, errors.New("aac: HE-AAC is not supported")
-	}
-	index, ok := reader.read(4)
-	if !ok {
-		return aacConfig{}, errors.New("aac: AudioSpecificConfig is truncated")
-	}
-	rate := 0
-	if index == 15 {
-		explicit, ok := reader.read(24)
-		if !ok {
-			return aacConfig{}, errors.New("aac: explicit sample rate is truncated")
-		}
-		rate = int(explicit)
-	} else if index < uint32(len(adtsRates)) {
-		rate = adtsRates[index]
-	}
+	rate := reader.sampleRate()
 	channelConfig, ok := reader.read(4)
 	if !ok {
 		return aacConfig{}, errors.New("aac: AudioSpecificConfig is truncated")
@@ -61,8 +69,17 @@ func parseASC(asc []byte) (aacConfig, error) {
 	if channelConfig < uint32(len(channelCounts)) {
 		channels = channelCounts[channelConfig]
 	}
+	cfg := aacConfig{rate: rate, channels: channels}
+	if objectType == 5 || objectType == 29 {
+		cfg.ps = objectType == 29
+		cfg.sbrRate = reader.sampleRate()
+		objectType, ok = reader.read(5)
+		if !ok || cfg.sbrRate == 0 {
+			return aacConfig{}, errors.New("aac: invalid HE-AAC extension")
+		}
+	}
 	if objectType != 2 {
-		return aacConfig{}, errors.New("aac: only AAC-LC is supported")
+		return aacConfig{}, errors.New("aac: expected an AAC-LC core")
 	}
 	if rate <= 0 || channels <= 0 || channels > 8 {
 		return aacConfig{}, errors.New("aac: invalid AudioSpecificConfig")
@@ -71,8 +88,8 @@ func parseASC(asc []byte) (aacConfig, error) {
 	// files. When present, consume its fixed flags before looking for a sync
 	// extension appended to the ASC.
 	if reader.remaining() >= 3 {
-		if _, ok := reader.read(1); !ok { // frameLengthFlag
-			return aacConfig{}, errors.New("aac: AudioSpecificConfig is truncated")
+		if short, _ := reader.read(1); short != 0 {
+			return aacConfig{}, errors.New("aac: unsupported 960-frame packets")
 		}
 		dependsOnCoreCoder, ok := reader.read(1)
 		if !ok {
@@ -87,10 +104,35 @@ func parseASC(asc []byte) (aacConfig, error) {
 			return aacConfig{}, errors.New("aac: AudioSpecificConfig is truncated")
 		}
 	}
-	if reader.hasHESyncExtension(0x2b7) || reader.hasHESyncExtension(0x548) {
-		return aacConfig{}, errors.New("aac: HE-AAC is not supported")
+	// Backward-compatible signaling places SBR after GASpecificConfig,
+	// followed by an optional PS sync extension (ISO/IEC 14496-3).
+	if sync, _ := reader.read(11); cfg.sbrRate == 0 && sync == 0x2b7 {
+		ext, _ := reader.read(5)
+		present, ok := reader.read(1)
+		if !ok {
+			return aacConfig{}, errors.New("aac: truncated sync extension")
+		}
+		if ext == 5 && present != 0 {
+			cfg.sbrRate = reader.sampleRate()
+			if cfg.sbrRate == 0 {
+				return aacConfig{}, errors.New("aac: invalid SBR sample rate")
+			}
+			if sync, _ := reader.read(11); sync == 0x548 {
+				ps, ok := reader.read(1)
+				if !ok {
+					return aacConfig{}, errors.New("aac: truncated PS extension")
+				}
+				cfg.ps = ps != 0
+			}
+		}
 	}
-	return aacConfig{rate: rate, channels: channels}, nil
+	if cfg.sbrRate != 0 && cfg.sbrRate != rate && cfg.sbrRate != 2*rate {
+		return aacConfig{}, errors.New("aac: invalid SBR rate ratio")
+	}
+	if cfg.ps && channels != 1 {
+		return aacConfig{}, errors.New("aac: parametric stereo requires a mono core")
+	}
+	return cfg, nil
 }
 
 func appendStereoFloat32(dst []float32, pcm []byte, channels int) []float32 {
@@ -146,47 +188,17 @@ func (r *ascBits) read(n int) (uint32, bool) {
 	return value, true
 }
 
-func (r *ascBits) hasHESyncExtension(sync uint32) bool {
-	for pos := r.pos; pos+11 <= len(r.data)*8; pos++ {
-		value, ok := r.at(pos, 11)
-		if !ok || value != sync {
-			continue
-		}
-		if sync == 0x548 {
-			flag, ok := r.at(pos+11, 1)
-			if ok && flag != 0 {
-				return true
-			}
-			continue
-		}
-		objectType, ok := r.at(pos+11, 5)
-		if !ok {
-			continue
-		}
-		if objectType == 31 {
-			objectType, ok = r.at(pos+16, 6)
-			if !ok {
-				continue
-			}
-			if flag, ok := r.at(pos+22, 1); ok && flag != 0 {
-				return true
-			}
-			continue
-		}
-		if flag, ok := r.at(pos+16, 1); ok && flag != 0 {
-			return true
-		}
+func (r *ascBits) sampleRate() int {
+	index, ok := r.read(4)
+	if !ok {
+		return 0
 	}
-	return false
-}
-
-func (r *ascBits) at(pos, n int) (uint32, bool) {
-	if n < 0 || pos < 0 || pos+n > len(r.data)*8 {
-		return 0, false
+	if index == 15 {
+		rate, _ := r.read(24)
+		return int(rate)
 	}
-	var value uint32
-	for i := range n {
-		value = value<<1 | uint32((r.data[(pos+i)/8]>>uint(7-(pos+i)%8))&1)
+	if index >= uint32(len(adtsRates)) {
+		return 0
 	}
-	return value, true
+	return adtsRates[index]
 }

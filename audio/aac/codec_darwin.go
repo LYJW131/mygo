@@ -16,6 +16,8 @@ import (
 const (
 	kAudioFormatLinearPCM                   = 0x6c70636d // 'lpcm'
 	kAudioFormatMPEG4AAC                    = 0x61616320 // 'aac '
+	kAudioFormatMPEG4AACHE                  = 0x61616368 // 'aach'
+	kAudioFormatMPEG4AACHEV2                = 0x61616370 // 'aacp'
 	kAudioFormatFlagIsFloat                 = 1
 	kAudioFormatFlagIsPacked                = 8
 	kAudioConverterDecompressionMagicCookie = 0x646d6763 // 'dmgc'
@@ -126,9 +128,8 @@ func loadAudioConverter() error {
 }
 
 type codec struct {
+	aacConfig
 	converter uintptr
-	rate      int
-	channels  uint32
 }
 
 func aacMagicCookie(asc []byte) []byte {
@@ -158,14 +159,20 @@ func NewCodec(asc []byte) (mp4.Codec, error) {
 	if err := loadAudioConverter(); err != nil {
 		return nil, fmt.Errorf("aac: AudioToolbox unavailable: %w", err)
 	}
+	format := uint32(kAudioFormatMPEG4AAC)
+	if config.ps {
+		format = kAudioFormatMPEG4AACHEV2
+	} else if config.sbrRate != 0 {
+		format = kAudioFormatMPEG4AACHE
+	}
 	source := audioStreamBasicDescription{
-		sampleRate:       float64(config.rate),
-		formatID:         kAudioFormatMPEG4AAC,
-		framesPerPacket:  FrameLength,
-		channelsPerFrame: uint32(config.channels),
+		sampleRate:       float64(config.SampleRate()),
+		formatID:         format,
+		framesPerPacket:  uint32(config.PacketFrames()),
+		channelsPerFrame: uint32(config.outputChannels()),
 	}
 	destination := audioStreamBasicDescription{
-		sampleRate:       float64(config.rate),
+		sampleRate:       source.sampleRate,
 		formatID:         kAudioFormatLinearPCM,
 		formatFlags:      kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
 		bytesPerPacket:   8,
@@ -184,16 +191,13 @@ func NewCodec(asc []byte) (mp4.Codec, error) {
 		audioConverterDispose(converter)
 		return nil, fmt.Errorf("aac: AudioConverterSetProperty(kAudioConverterDecompressionMagicCookie) failed (OSStatus %d)", status)
 	}
-	c := &codec{converter: converter, rate: config.rate, channels: uint32(config.channels)}
+	c := &codec{converter: converter, aacConfig: config}
 	runtime.AddCleanup(c, func(converter uintptr) { audioConverterDispose(converter) }, converter)
 	runtime.KeepAlive(asc)
 	return c, nil
 }
 
-func (c *codec) SampleRate() int   { return c.rate }
-func (c *codec) Reset()            { audioConverterReset(c.converter) }
-func (c *codec) Preroll() int      { return 1 }
-func (c *codec) PacketFrames() int { return FrameLength }
+func (c *codec) Reset() { audioConverterReset(c.converter) }
 
 func (c *codec) Decode(dst []float32, packet []byte) ([]float32, error) {
 	if len(packet) == 0 {
@@ -205,7 +209,7 @@ func (c *codec) Decode(dst []float32, packet []byte) ([]float32, error) {
 	}
 	defer nativeFree(inData)
 	copy(unsafe.Slice((*byte)(inData), len(packet)), packet)
-	in := &converterInput{packet: inData, size: uint32(len(packet)), channels: c.channels}
+	in := &converterInput{packet: inData, size: uint32(len(packet)), channels: uint32(c.outputChannels())}
 	inputID := uintptr(nextInputID.Add(1))
 	converterInputs.Store(inputID, in)
 	defer converterInputs.Delete(inputID)
