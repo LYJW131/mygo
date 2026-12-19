@@ -3144,7 +3144,8 @@ Where `openDevice` fails, a null device takes the frames on the wall
 clock and fails after two seconds, so the output tries the device again;
 `audio.Err` reports the failure. Formats register a magic prefix and a
 constructor as `image` does: WAV is built in, `audio/vorbis` and
-`audio/mp3` wrap pure Go decoders, and so do `audio/aac` and `audio/flac`.
+`audio/mp3` and `audio/flac` wrap pure Go decoders. `audio/aac` uses system
+decoders on desktops and, for HE-AAC in browsers, WebCodecs.
 A file that starts with an ID3 tag is matched by what follows it.
 `audio/mp4` reads the container and leaves its packets to a codec
 registered by the sample entry's type (`mp4.RegisterCodec`): ALAC, an
@@ -3152,9 +3153,9 @@ in-package port of Apple's decoder, `mp4a` from `audio/aac`, `fLaC` from
 `audio/flac`, so that the LGPL of go-aac stays with the apps that import
 `audio/aac`. It places packets from the sample table, or, of a fragmented
 file, from each `moof`'s `trun` as playing reaches it, with the length
-from the `sidx`; AAC's packets it places 1024 frames apart whatever their
-durations say, since that is what each decodes to, and a seek decodes one
-packet before the one it lands in, whose sound overlaps it.
+from the `sidx`. It places AAC packets by decoded frames (1024 for LC,
+2048 for dual-rate SBR), not container packet durations. A seek decodes
+preceding packets for overlap, SBR filter history and stereo reconstruction.
 
 WAV is written as well as read (`WriteWAV`): 16-bit PCM in the sound's own
 rate and channels, a canonical 44-byte header of RIFF, `fmt ` and `data`

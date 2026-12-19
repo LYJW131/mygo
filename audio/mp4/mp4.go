@@ -42,7 +42,7 @@ type Codec interface {
 	// sound of the one before, as AAC's (1); 0 when packets stand alone.
 	Preroll() int
 	// PacketFrames returns how many frames every packet decodes to, when
-	// all do, as AAC's 1024: packets are then placed in time by counting
+	// all do, as AAC-LC's 1024: packets are then placed in time by counting
 	// them, whatever the file says they last. 0 places them as the file
 	// says, for codecs whose packets differ.
 	PacketFrames() int
@@ -106,8 +106,7 @@ func ReadTrack(r io.ReaderAt, size int64) (*Track, error) {
 	}, nil
 }
 
-// Decodable says whether a codec registered decodes the track: HE-AAC, for
-// one, package aac does not.
+// Decodable says whether a registered codec can open this track.
 func (t *Track) Decodable() bool {
 	_, err := openCodec(&track{Codec: t.Codec, Config: t.Config})
 	return err == nil

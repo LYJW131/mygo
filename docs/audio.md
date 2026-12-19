@@ -145,7 +145,7 @@ box. Import a format's package for its side effect, as with package
 | `audio/mp3` | MP3 | [tphakala/go-mp3](https://github.com/tphakala/go-mp3) |
 | `audio/aiff` | AIFF and uncompressed AIFF-C | built in |
 | `audio/flac` | FLAC, in MP4 too | [mewkiz/flac](https://github.com/mewkiz/flac) |
-| `audio/aac` | AAC-LC: in MP4 (.m4a), and ADTS (.aac) | AudioToolbox on macOS and Media Foundation on Windows; [tphakala/go-aac](https://github.com/tphakala/go-aac), under the LGPL, elsewhere |
+| `audio/aac` | AAC-LC in MP4 (.m4a) and ADTS (.aac); HE-AAC v1/v2 in MP4 | AudioToolbox, Media Foundation, GStreamer, WebCodecs or [tphakala/go-aac](https://github.com/tphakala/go-aac) (LC only) |
 | `audio/mp4` | MP4 (.m4a, .mp4, .m4s), with Apple Lossless (ALAC) | built in |
 
 A file that starts with an ID3 tag, as MP3s do and some FLAC and AAC
@@ -238,12 +238,14 @@ mp4.RegisterCodec("Opus", func(config []byte) (mp4.Codec, error) {
 })
 ```
 
-HE-AAC (AAC+, with SBR) does not decode: its files fail to open, and
-`Decodable` says so. On macOS and Windows, `audio/aac` calls the operating
-system's AudioToolbox or Media Foundation decoder through pure Go, so those
-builds contain no LGPL codec. Linux, iOS, and other targets use
-[tphakala/go-aac](https://github.com/tphakala/go-aac), which is under the LGPL
-2.1 or later.
+MP4 tracks signaling HE-AAC (SBR) or HE-AAC v2 (parametric stereo) use
+AudioToolbox on macOS, Media Foundation on Windows, and GStreamer on Linux
+(amd64, arm64 and loong64; install the libav plugin for `avdec_aac`).
+In browsers HE-AAC needs a secure context with AAC support in WebCodecs.
+Open and read the stream from a goroutine, not inside a JavaScript callback:
+the decoder waits for browser events. Browsers use
+[tphakala/go-aac](https://github.com/tphakala/go-aac) (LGPL 2.1 or later)
+for AAC-LC, as do the other portable targets, which do not decode HE-AAC.
 
 ## The output
 

@@ -14,9 +14,7 @@ type codec struct {
 	pcm []byte
 }
 
-// NewCodec returns a decoder of raw AAC packets configured by an
-// AudioSpecificConfig. Desktop systems use their native codec files instead.
-func NewCodec(asc []byte) (mp4.Codec, error) {
+func newLCCodec(asc []byte) (mp4.Codec, error) {
 	fd, err := aacpcm.NewRawDecoder(asc)
 	if err != nil {
 		return nil, err

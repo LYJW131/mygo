@@ -213,6 +213,17 @@ func (c *codec) Decode(dst []float32, packet []byte) ([]float32, error) {
 	inputID := uintptr(nextInputID.Add(1))
 	converterInputs.Store(inputID, in)
 	defer converterInputs.Delete(inputID)
+	defer runtime.KeepAlive(in)
+	return c.fill(dst, inputID)
+}
+
+func (c *codec) Drain(dst []float32) ([]float32, error) {
+	// ID zero makes the input callback report EOF (zero packets, no error).
+	return c.fill(dst, 0)
+}
+
+func (c *codec) fill(dst []float32, inputID uintptr) ([]float32, error) {
+	defer runtime.KeepAlive(c)
 	pcm := make([]float32, FrameLength*2*2)
 	outData := nativeMalloc(uintptr(len(pcm) * 4))
 	if outData == nil {
@@ -231,12 +242,11 @@ func (c *codec) Decode(dst []float32, packet []byte) ([]float32, error) {
 			return dst, fmt.Errorf("aac: AudioConverterFillComplexBuffer failed (OSStatus %d)", status)
 		}
 	}
-	if packets == 0 {
+	if packets == 0 && inputID != 0 {
 		return dst, fmt.Errorf("aac: decoder produced no frames")
 	}
-	frames := min(int(packets), len(pcm))
+	frames := min(int(packets), len(pcm)/2)
 	copy(unsafe.Slice((*byte)(unsafe.Pointer(&pcm[0])), len(pcm)*4), unsafe.Slice((*byte)(outData), len(pcm)*4))
 	dst = append(dst, pcm[:frames*2]...)
-	runtime.KeepAlive(in)
 	return dst, nil
 }
