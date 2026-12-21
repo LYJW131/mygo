@@ -42,3 +42,59 @@ func (d *d3dDrawer) pixels() ([]byte, error) {
 
 func (d *d3dDrawer) name() string { return "Direct3D 11 (" + d.gpu + ")" }
 func (d *d3dDrawer) release()     { d.f.Release() }
+
+type d3dTesterDrawer struct {
+	f    *d3d11.Frames
+	gpu  string
+	pix  []byte
+	w, h int
+}
+
+func newHardwareTesterDrawer() (testerDrawer, error) {
+	f, err := d3d11.NewFrames(16, 16)
+	if err != nil {
+		return nil, err
+	}
+	if f.Software() {
+		f.Release()
+		return nil, ErrNoHardwareGPU
+	}
+	return &d3dTesterDrawer{f: f, gpu: f.Name(), w: 16, h: 16}, nil
+}
+
+func (d *d3dTesterDrawer) render(s *scene.Scene) ([]byte, error) {
+	if d.f == nil || d.w != s.Width || d.h != s.Height {
+		if d.f != nil {
+			d.f.Release()
+			d.f = nil
+		}
+		f, err := d3d11.NewFrames(s.Width, s.Height)
+		if err != nil {
+			return nil, err
+		}
+		if f.Software() {
+			f.Release()
+			return nil, ErrNoHardwareGPU
+		}
+		d.f, d.gpu, d.w, d.h = f, f.Name(), s.Width, s.Height
+	}
+	if err := d.f.Draw(s); err != nil {
+		return nil, err
+	}
+	n := s.Width * s.Height * 4
+	if len(d.pix) < n {
+		d.pix = make([]byte, n)
+	}
+	if err := d.f.Read(d.pix[:n], s.Width, s.Height); err != nil {
+		return nil, err
+	}
+	return d.pix[:n], nil
+}
+
+func (d *d3dTesterDrawer) name() string { return "Direct3D 11 (" + d.gpu + ")" }
+func (d *d3dTesterDrawer) release() {
+	if d.f != nil {
+		d.f.Release()
+		d.f = nil
+	}
+}

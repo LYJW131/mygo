@@ -47,3 +47,40 @@ func (d *vkDrawer) pixels() ([]byte, error) {
 
 func (d *vkDrawer) name() string { return "Vulkan (" + d.f.Name() + ")" }
 func (d *vkDrawer) release()     { d.f.Release() }
+
+type vkTesterDrawer struct {
+	o   *vulkan.Offscreen
+	pix []byte
+}
+
+func newHardwareTesterDrawer() (testerDrawer, error) {
+	o, err := vulkan.NewOffscreen()
+	if err != nil {
+		if errors.Is(err, vulkan.ErrNoGPU) {
+			return nil, ErrNoHardwareGPU
+		}
+		return nil, err
+	}
+	if o.Software() {
+		o.Release()
+		return nil, ErrNoHardwareGPU
+	}
+	return &vkTesterDrawer{o: o}, nil
+}
+
+func (d *vkTesterDrawer) render(s *scene.Scene) ([]byte, error) {
+	if err := d.o.Draw(s); err != nil {
+		return nil, err
+	}
+	n := s.Width * s.Height * 4
+	if len(d.pix) < n {
+		d.pix = make([]byte, n)
+	}
+	if err := d.o.Read(d.pix[:n]); err != nil {
+		return nil, err
+	}
+	return d.pix[:n], nil
+}
+
+func (d *vkTesterDrawer) name() string { return "Vulkan (" + d.o.Info() + ")" }
+func (d *vkTesterDrawer) release()     { d.o.Release() }

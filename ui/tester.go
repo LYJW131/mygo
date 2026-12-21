@@ -933,6 +933,18 @@ func (t *Tester) Image() *image.RGBA {
 	return out
 }
 
+// Scene returns the display list built for the last frame, for
+// plugins/render.
+func (t *Tester) Scene() *scene.Scene { return t.h.last }
+
+// DrawPages composites the pages of the TestWebViews shown in the last
+// frame into out, as Image does, for plugins/render.
+func (t *Tester) DrawPages(out *image.RGBA) {
+	if t.h.last != nil {
+		t.drawPages(out, t.h.last)
+	}
+}
+
 // ImageRegion is the part of Image inside rect, in device pixels, keeping
 // the frame's coordinates. It avoids drawing unrelated pixels when the
 // scene permits it. A web view or a nonlocal effect may need a full render.

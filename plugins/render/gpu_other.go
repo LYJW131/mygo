@@ -4,3 +4,5 @@ package render
 
 // newGPUDrawer returns none: frames draw on the CPU.
 func newGPUDrawer(w, h int, required bool) (drawer, error) { return nil, nil }
+
+func newHardwareTesterDrawer() (testerDrawer, error) { return nil, ErrNoHardwareGPU }

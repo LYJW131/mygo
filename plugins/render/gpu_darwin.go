@@ -38,3 +38,37 @@ func (d *metalDrawer) pixels() ([]byte, error) {
 
 func (d *metalDrawer) name() string { return "Metal (" + d.gpu + ")" }
 func (d *metalDrawer) release()     { d.f.Release() }
+
+type metalTesterDrawer struct {
+	f   *metal.Frames
+	gpu string
+	pix []byte
+}
+
+func newHardwareTesterDrawer() (testerDrawer, error) {
+	f, err := metal.NewFrames()
+	if err != nil {
+		return nil, err
+	}
+	return &metalTesterDrawer{f: f, gpu: f.Name()}, nil
+}
+
+func (d *metalTesterDrawer) render(s *scene.Scene) ([]byte, error) {
+	if err := d.f.Draw(s); err != nil {
+		return nil, err
+	}
+	if err := d.f.Wait(); err != nil {
+		return nil, err
+	}
+	n := s.Width * s.Height * 4
+	if len(d.pix) < n {
+		d.pix = make([]byte, n)
+	}
+	if err := d.f.Read(d.pix[:n]); err != nil {
+		return nil, err
+	}
+	return d.pix[:n], nil
+}
+
+func (d *metalTesterDrawer) name() string { return "Metal (" + d.gpu + ")" }
+func (d *metalTesterDrawer) release()     { d.f.Release() }
