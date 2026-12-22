@@ -117,6 +117,7 @@ export default defineConfig({
 | `extensions` | | 预先构建的应用扩展，如共享扩展，每个是 `path`，即它的 `.appex`，已用它自己的权限签名：复制进 `Contents/PlugIns/`，用应用的签名身份签名，并保留这些权限；`mygo dev` 不带上它们。见[应用扩展](distribution.md#应用扩展) |
 | `infoPlist` | | 添加到应用 `Info.plist` 的键，替换 MyGo 的，例如 `NSCameraUsageDescription` |
 | `dmgTitle` | `name` | 磁盘映像的卷名 |
+| `dmgBackground` | | DMG 安装窗口的背景图（`660×400` pt；传入 `1320×800` 的 `@2x` PNG 或同目录同名 `@2x.png` 时会自动用 `tiffutil` 合成为 Retina 多分辨率 TIFF） |
 | `formats` | `["dmg"]` | `mygo build` 打包应用的格式：`dmg` 磁盘映像，`pkg` 安装包（见[安装包](distribution.md#安装包)） |
 | `installerIdentity` | | 为安装包签名的身份，如 `Developer ID Installer: Jane Doe (TEAMID)` |
 | `notarize` | | 对生产构建的应用和磁盘映像进行公证：`keychainProfile`，即 `xcrun notarytool store-credentials` 的钥匙串描述文件，以及可选的 `keychain`，存放该描述文件的钥匙串 |

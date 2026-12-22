@@ -250,6 +250,10 @@ type MacOS struct {
 	InfoPlist map[string]any `json:"infoPlist"`
 	// DMGTitle is the volume name of the disk image (default: name).
 	DMGTitle string `json:"dmgTitle"`
+	// DMGBackground is an optional background image for the DMG Finder window
+	// (660×400 pt; a 1320×800 @2x PNG or sibling foo@2x.png is combined into a
+	// Retina multi-resolution TIFF with tiffutil).
+	DMGBackground string `json:"dmgBackground"`
 	// Formats lists what mygo build packages the app in besides its
 	// bundle: "dmg", a disk image to drag it from, and "pkg", an installer
 	// package that installs it in /Applications, which the Mac App Store

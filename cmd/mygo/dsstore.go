@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf16"
 )
 
@@ -148,7 +149,11 @@ func binaryPlist(dict map[string]any) []byte {
 	objs := []any{dict}
 	refs := map[scalar]int{}
 	ref := func(v any) int {
-		k := scalar{fmt.Sprintf("%T", v), v}
+		keyVal := v
+		if bs, ok := v.([]byte); ok {
+			keyVal = string(bs)
+		}
+		k := scalar{fmt.Sprintf("%T", v), keyVal}
 		if i, ok := refs[k]; ok {
 			return i
 		}
@@ -227,6 +232,8 @@ func binaryPlist(dict map[string]any) []byte {
 			b = appendInt(b, v)
 		case float64:
 			b = putUint([]byte{0x23}, math.Float64bits(v), 8)
+		case []byte:
+			b = append(appendSize(b, 0x40, len(v)), v...)
 		case string:
 			if isASCII(v) {
 				b = append(appendSize(b, 0x50, len(v)), v...)
@@ -279,6 +286,15 @@ const (
 // dmgRecords lays out the window of a disk image holding app (the bundle's
 // file name) and an Applications link.
 func dmgRecords(app string) []dsRecord {
+	return dmgRecordsWithBackground(app, nil)
+}
+
+// dmgRecordsWithBackground lays out a disk image window with an optional
+// Carbon Alias v2 record pointing at the hidden background image on the
+// mounted volume. When bgAlias is nil, the layout matches dmgRecords byte for
+// byte. Note: omits the legacy pBBk bookmark record, which causes Finder on
+// macOS Sequoia/Tahoe to ignore custom DMG backgrounds (dmgbuild#273).
+func dmgRecordsWithBackground(app string, bgAlias []byte) []dsRecord {
 	bwsp := map[string]any{
 		"ShowStatusBar":         false,
 		"WindowBounds":          fmt.Sprintf("{{%d, %d}, {%d, %d}}", dmgWindowX, dmgWindowY, dmgWindowWidth, dmgWindowHeight),
@@ -308,6 +324,10 @@ func dmgRecords(app string) []dsRecord {
 		"scrollPositionX":      0.0,
 		"scrollPositionY":      0.0,
 	}
+	if len(bgAlias) > 0 {
+		icvp["backgroundType"] = 2
+		icvp["backgroundImageAlias"] = bgAlias
+	}
 	return []dsRecord{
 		dsLong(".", "vSrn", 1),
 		dsBlob(".", "bwsp", binaryPlist(bwsp)),
@@ -320,9 +340,148 @@ func dmgRecords(app string) []dsRecord {
 
 // writeDSStore writes the layout of a disk image window to path.
 func writeDSStore(path, app string) error {
-	data, err := dsStore(dmgRecords(app))
+	return writeDSStoreWithBackground(path, app, nil)
+}
+
+// writeDSStoreWithBackground writes the layout of a disk image window with an
+// optional Carbon Alias v2 background image reference to path.
+func writeDSStoreWithBackground(path, app string, bgAlias []byte) error {
+	data, err := dsStore(dmgRecordsWithBackground(app, bgAlias))
 	if err != nil {
 		return err
 	}
 	return os.WriteFile(path, data, 0o644)
+}
+
+// macAliasInfo describes a file on a mounted macOS volume for encoding into a
+// Carbon Alias v2 record (matching mac_alias.Alias.to_bytes).
+type macAliasInfo struct {
+	volumeName      string
+	volumeMountPath string
+	volumeCreated   time.Time
+	folderName      string
+	folderCNID      uint32
+	fileName        string
+	fileCNID        uint32
+	fileCreated     time.Time
+}
+
+var macEpoch = time.Date(1904, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// encodeMacAliasV2 encodes info as a Carbon Alias version 2 binary record
+// accepted by Finder's icvp.backgroundImageAlias across macOS 13 through 26.
+func encodeMacAliasV2(info macAliasInfo) []byte {
+	const (
+		tagCarbonFolderName   = 0
+		tagCNIDPath           = 1
+		tagCarbonPath         = 2
+		tagUnicodeFilename    = 14
+		tagUnicodeVolumeName  = 15
+		tagHighResVolCreated  = 16
+		tagHighResFileCreated = 17
+		tagPOSIXPath          = 18
+		tagPOSIXMountPoint    = 19
+	)
+
+	carbonSanitize := func(s string) string { return strings.ReplaceAll(s, ":", "/") }
+	appendPascal := func(b []byte, s string, width int) []byte {
+		raw := []byte(carbonSanitize(s))
+		if len(raw) > width-1 {
+			raw = raw[:width-1]
+		}
+		out := make([]byte, width)
+		out[0] = byte(len(raw))
+		copy(out[1:], raw)
+		return append(b, out...)
+	}
+	macSeconds := func(t time.Time) uint32 {
+		if t.IsZero() {
+			return 0
+		}
+		sec := t.UTC().Sub(macEpoch).Seconds()
+		if sec < 0 {
+			return 0
+		}
+		return uint32(sec)
+	}
+	macHighRes := func(t time.Time) uint64 {
+		if t.IsZero() {
+			return 0
+		}
+		sec := t.UTC().Sub(macEpoch).Seconds()
+		if sec < 0 {
+			return 0
+		}
+		return uint64(sec * 65536)
+	}
+	appendTag := func(b []byte, tag int16, val []byte) []byte {
+		b = binary.BigEndian.AppendUint16(b, uint16(tag))
+		b = binary.BigEndian.AppendUint16(b, uint16(len(val)))
+		b = append(b, val...)
+		if len(val)&1 == 1 {
+			b = append(b, 0)
+		}
+		return b
+	}
+	appendUTF16Tag := func(b []byte, tag int16, s string) []byte {
+		units := utf16.Encode([]rune(carbonSanitize(s)))
+		val := make([]byte, 0, 2+2*len(units))
+		val = binary.BigEndian.AppendUint16(val, uint16(len(units)))
+		for _, u := range units {
+			val = binary.BigEndian.AppendUint16(val, u)
+		}
+		return appendTag(b, tag, val)
+	}
+
+	b := make([]byte, 0, 320)
+	// Header: 4 zero appinfo bytes, 2-byte length (backfilled), 2-byte version (2).
+	b = append(b, 0, 0, 0, 0, 0, 0, 0, 2)
+	// Fixed v2 body (142 bytes -> 150 bytes total with header).
+	b = binary.BigEndian.AppendUint16(b, 0) // kind = file
+	b = appendPascal(b, info.volumeName, 28)
+	b = binary.BigEndian.AppendUint32(b, macSeconds(info.volumeCreated))
+	b = append(b, 'H', '+')
+	b = binary.BigEndian.AppendUint16(b, 0) // fixed disk
+	b = binary.BigEndian.AppendUint32(b, info.folderCNID)
+	b = appendPascal(b, info.fileName, 64)
+	b = binary.BigEndian.AppendUint32(b, info.fileCNID)
+	b = binary.BigEndian.AppendUint32(b, macSeconds(info.fileCreated))
+	b = append(b, 0, 0, 0, 0)          // creator
+	b = append(b, 0, 0, 0, 0)          // type
+	b = append(b, 0xff, 0xff)          // levels_from = -1
+	b = append(b, 0xff, 0xff)          // levels_to = -1
+	b = append(b, 0, 0, 0, 0)          // volume attribute flags
+	b = append(b, 0, 0)                // fs_id
+	b = append(b, make([]byte, 10)...) // reserved
+
+	// Tagged extensions (matching Finder & mac_alias order).
+	folderName := info.folderName
+	if folderName == "" {
+		folderName = info.volumeName
+	}
+	if folderName != "" {
+		b = appendTag(b, tagCarbonFolderName, []byte(carbonSanitize(folderName)))
+	}
+	var hr [8]byte
+	binary.BigEndian.PutUint64(hr[:], macHighRes(info.volumeCreated))
+	b = appendTag(b, tagHighResVolCreated, hr[:])
+	binary.BigEndian.PutUint64(hr[:], macHighRes(info.fileCreated))
+	b = appendTag(b, tagHighResFileCreated, hr[:])
+	if info.folderCNID != 0 {
+		var cnid [4]byte
+		binary.BigEndian.PutUint32(cnid[:], info.folderCNID)
+		b = appendTag(b, tagCNIDPath, cnid[:])
+	}
+	carbonPath := carbonSanitize(info.volumeName) + ":" + carbonSanitize(info.fileName)
+	b = appendTag(b, tagCarbonPath, []byte(carbonPath))
+	b = appendUTF16Tag(b, tagUnicodeFilename, info.fileName)
+	b = appendUTF16Tag(b, tagUnicodeVolumeName, info.volumeName)
+	b = appendTag(b, tagPOSIXPath, []byte("/"+info.fileName))
+	if info.volumeMountPath != "" {
+		b = appendTag(b, tagPOSIXMountPoint, []byte(info.volumeMountPath))
+	}
+	// End marker (-1, 0).
+	b = append(b, 0xff, 0xff, 0, 0)
+	binary.BigEndian.PutUint16(b[4:6], uint16(len(b)))
+	return b
 }

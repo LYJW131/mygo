@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,11 +74,25 @@ func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, 
 	if err := os.Symlink("/Applications", filepath.Join(src, "Applications")); err != nil {
 		return "", err
 	}
+	var bgName string
+	if c.MacOS.DMGBackground != "" {
+		var stagedBG string
+		bgName, stagedBG, err = prepareDMGBackground(c.path(c.MacOS.DMGBackground), work)
+		if err != nil {
+			return "", fmt.Errorf("macos.dmgBackground: %w", err)
+		}
+		if err := copyFile(stagedBG, filepath.Join(src, bgName), 0o644); err != nil {
+			return "", err
+		}
+	}
 	// Finder hides the .app extension of bundles by default; hiding it with
 	// the Finder flag, like create-dmg does, would make the signature fail
-	// strict verification.
-	if err := writeDSStore(filepath.Join(src, ".DS_Store"), appName); err != nil {
-		return "", err
+	// strict verification. Without a custom background image, .DS_Store needs
+	// no on-volume CNIDs and can be written before creating the image.
+	if bgName == "" {
+		if err := writeDSStore(filepath.Join(src, ".DS_Store"), appName); err != nil {
+			return "", err
+		}
 	}
 	icon := filepath.Join(app, "Contents", "Resources", bundleIcon)
 	hasIcon := fileExists(icon)
@@ -112,6 +129,15 @@ func buildDMG(c *Config, app, dir, goarch string, opts buildOptions) (_ string, 
 	}()
 	if hasIcon {
 		if err := setFinderFlags(mnt, finderHasCustomIcon); err != nil {
+			return "", err
+		}
+	}
+	if bgName != "" {
+		alias, err := dmgFileAlias(mnt, c.MacOS.DMGTitle, bgName)
+		if err != nil {
+			return "", err
+		}
+		if err := writeDSStoreWithBackground(filepath.Join(mnt, ".DS_Store"), appName, alias); err != nil {
 			return "", err
 		}
 	}
@@ -397,4 +423,102 @@ func submitNotary(n *Notarize, file, what string) (err error) {
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
+}
+
+// prepareDMGBackground prepares srcPath for embedding at the root of the DMG
+// volume. For TIFF inputs it keeps the file as ".background.tiff". For PNG
+// inputs, if a sibling "<stem>@2x.png" exists or if srcPath itself is already
+// a 2x Retina image (at least twice the 660×400 DMG window), it combines 1x
+// and 2x PNGs into a multi-resolution ".background.tiff" via macOS's built-in
+// tiffutil so Finder renders crisply on both Retina and 1x displays.
+func prepareDMGBackground(srcPath, workDir string) (bgName, stagedPath string, err error) {
+	if !fileExists(srcPath) {
+		return "", "", fmt.Errorf("%s not found", srcPath)
+	}
+	ext := strings.ToLower(filepath.Ext(srcPath))
+	switch ext {
+	case ".tiff", ".tif":
+		return ".background.tiff", srcPath, nil
+	case ".png":
+		stem := strings.TrimSuffix(srcPath, filepath.Ext(srcPath))
+		hiDPI := stem + "@2x" + filepath.Ext(srcPath)
+		if fileExists(hiDPI) {
+			out := filepath.Join(workDir, "background.tiff")
+			if err := command("/usr/bin/tiffutil", "-cathidpicheck", srcPath, hiDPI, "-out", out); err != nil {
+				return "", "", err
+			}
+			return ".background.tiff", out, nil
+		}
+		f, err := os.Open(srcPath)
+		if err != nil {
+			return "", "", err
+		}
+		cfg, cfgErr := png.DecodeConfig(f)
+		_ = f.Close()
+		if cfgErr == nil && cfg.Width >= dmgWindowWidth*2 && cfg.Height >= dmgWindowHeight*2 {
+			half := filepath.Join(workDir, "background-1x.png")
+			if err := writeHalfScalePNG(srcPath, half); err != nil {
+				return "", "", err
+			}
+			out := filepath.Join(workDir, "background.tiff")
+			if err := command("/usr/bin/tiffutil", "-cathidpicheck", half, srcPath, "-out", out); err != nil {
+				return "", "", err
+			}
+			return ".background.tiff", out, nil
+		}
+		return ".background.png", srcPath, nil
+	default:
+		return ".background" + ext, srcPath, nil
+	}
+}
+
+// writeHalfScalePNG writes a 2×2 box-averaged half-resolution copy of srcPath
+// to dstPath so a single @2x Retina DMG PNG can be packaged with tiffutil.
+func writeHalfScalePNG(srcPath, dstPath string) error {
+	f, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		return err
+	}
+	b := img.Bounds()
+	w, h := b.Dx()/2, b.Dy()/2
+	if w <= 0 || h <= 0 {
+		return fmt.Errorf("image %s too small to halve (%dx%d)", srcPath, b.Dx(), b.Dy())
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for y := range h {
+		sy := b.Min.Y + y*2
+		for x := range w {
+			sx := b.Min.X + x*2
+			var r, g, bl, a uint32
+			for dy := range 2 {
+				for dx := range 2 {
+					c := color.NRGBAModel.Convert(img.At(sx+dx, sy+dy)).(color.NRGBA)
+					r += uint32(c.R)
+					g += uint32(c.G)
+					bl += uint32(c.B)
+					a += uint32(c.A)
+				}
+			}
+			dst.SetNRGBA(x, y, color.NRGBA{
+				R: uint8((r + 2) / 4),
+				G: uint8((g + 2) / 4),
+				B: uint8((bl + 2) / 4),
+				A: uint8((a + 2) / 4),
+			})
+		}
+	}
+	out, err := os.Create(dstPath)
+	if err != nil {
+		return err
+	}
+	if err := png.Encode(out, dst); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
 }

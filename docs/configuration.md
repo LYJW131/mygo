@@ -128,6 +128,7 @@ Signed [auto-updates](updates.md). `publicKey` and one of `github` and
 | `extensions` | | prebuilt app extensions, as a share extension, each `path`, its `.appex`, signed with its own entitlements: copied into `Contents/PlugIns/` and signed with the app's identity, keeping those entitlements; `mygo dev` leaves them out. See [app extensions](distribution.md#app-extensions) |
 | `infoPlist` | | keys added to the app's `Info.plist`, replacing MyGo's, e.g. `NSCameraUsageDescription` |
 | `dmgTitle` | `name` | the volume name of the disk image |
+| `dmgBackground` | | background image for the DMG Finder window (`660×400` pt; a `1320×800` `@2x` PNG or sibling `name@2x.png` is combined into a Retina TIFF with `tiffutil`) |
 | `formats` | `["dmg"]` | what `mygo build` packages the app in: `dmg`, a disk image, and `pkg`, an installer package (see [the installer package](distribution.md#the-installer-package)) |
 | `installerIdentity` | | the identity that signs the installer package, as `Developer ID Installer: Jane Doe (TEAMID)` |
 | `notarize` | | notarizes the app and the disk image of production builds: `keychainProfile`, the profile of `xcrun notarytool store-credentials`, and optionally `keychain`, the keychain holding it |

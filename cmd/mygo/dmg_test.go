@@ -3,7 +3,11 @@ package main
 import (
 	"bytes"
 	"debug/pe"
+	"encoding/binary"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // testdata/dmg.DS_Store was written by the ds_store Python package
@@ -52,9 +57,13 @@ func TestBinaryPlist(t *testing.T) {
 		"name":    "none",
 		"unicode": "héllo",
 		"long":    strings.Repeat("x", 20),
+		"blob":    []byte{0xde, 0xad, 0xbe, 0xef},
 	})
 	if !bytes.HasPrefix(data, []byte("bplist00")) {
 		t.Fatal("missing header")
+	}
+	if !bytes.Contains(data, []byte{0x44, 0xde, 0xad, 0xbe, 0xef}) {
+		t.Fatal("missing bplist data object marker (0x44) and payload")
 	}
 	if _, err := exec.LookPath("plutil"); err != nil {
 		t.Skip("plutil not available")
@@ -70,10 +79,99 @@ func TestBinaryPlist(t *testing.T) {
 	for _, want := range []string{
 		"<key>flag</key>\n\t<true/>", "<key>off</key>\n\t<false/>", "<integer>300</integer>",
 		"<real>128</real>", "<string>none</string>", "<string>héllo</string>", strings.Repeat("x", 20),
+		"<key>blob</key>\n\t<data>",
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("plist lacks %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestEncodeMacAliasV2AndDSStoreBackground(t *testing.T) {
+	created := time.Date(2026, 12, 23, 0, 0, 0, 0, time.UTC)
+	alias := encodeMacAliasV2(macAliasInfo{
+		volumeName:      "AMDL",
+		volumeMountPath: "/Volumes/AMDL",
+		volumeCreated:   created,
+		folderName:      "AMDL",
+		folderCNID:      2,
+		fileName:        ".background.tiff",
+		fileCNID:        42,
+		fileCreated:     created,
+	})
+	if len(alias) < 154 {
+		t.Fatalf("alias len = %d, want >= 154", len(alias))
+	}
+	if gotLen := int(binary.BigEndian.Uint16(alias[4:6])); gotLen != len(alias) {
+		t.Fatalf("alias header length = %d, want %d", gotLen, len(alias))
+	}
+	if ver := binary.BigEndian.Uint16(alias[6:8]); ver != 2 {
+		t.Fatalf("alias version = %d, want 2", ver)
+	}
+	if string(alias[42:44]) != "H+" {
+		t.Fatalf("alias fs_type = %q, want H+", string(alias[42:44]))
+	}
+	if !bytes.Equal(alias[len(alias)-4:], []byte{0xff, 0xff, 0, 0}) {
+		t.Fatalf("alias trailing end marker = %x, want ffff0000", alias[len(alias)-4:])
+	}
+	for _, needle := range []string{"/.background.tiff", "/Volumes/AMDL", "AMDL:.background.tiff"} {
+		if !bytes.Contains(alias, []byte(needle)) {
+			t.Errorf("alias missing %q", needle)
+		}
+	}
+
+	store, err := dsStore(dmgRecordsWithBackground("AMDL.app", alias))
+	if err != nil {
+		t.Fatalf("dsStore with background: %v", err)
+	}
+	if !bytes.Contains(store, []byte("backgroundImageAlias")) {
+		t.Error("DS_Store missing backgroundImageAlias key")
+	}
+	if !bytes.Contains(store, alias) {
+		t.Error("DS_Store missing encoded Carbon Alias v2 bytes")
+	}
+	if bytes.Contains(store, []byte("pBBk")) {
+		t.Error("DS_Store must not emit legacy pBBk record (breaks macOS Sequoia/Tahoe Finder backgrounds)")
+	}
+}
+
+func TestWriteHalfScalePNG(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "bg@2x.png")
+	dst := filepath.Join(dir, "bg-1x.png")
+
+	img := image.NewNRGBA(image.Rect(0, 0, 1320, 800))
+	for y := range 800 {
+		for x := range 1320 {
+			img.SetNRGBA(x, y, color.NRGBA{R: 240, G: 244, B: 250, A: 255})
+		}
+	}
+	f, err := os.Create(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, img); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeHalfScalePNG(src, dst); err != nil {
+		t.Fatalf("writeHalfScalePNG: %v", err)
+	}
+	out, err := os.Open(dst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	cfg, err := png.DecodeConfig(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Width != 660 || cfg.Height != 400 {
+		t.Fatalf("halved PNG = %dx%d, want 660x400", cfg.Width, cfg.Height)
 	}
 }
 

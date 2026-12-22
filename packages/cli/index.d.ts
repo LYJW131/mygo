@@ -262,6 +262,12 @@ export interface MacOSConfig {
   /** The volume name of the disk image (default: the name). */
   dmgTitle?: string;
   /**
+   * Background image for the DMG Finder window (660×400 pt). A 1320×800 @2x
+   * PNG or a sibling `name@2x.png` is automatically packaged into a Retina
+   * multi-resolution TIFF via `tiffutil`.
+   */
+  dmgBackground?: string;
+  /**
    * What `mygo build` packages the app in besides its bundle: `dmg`, a disk
    * image to drag it from, and `pkg`, an installer package that installs it
    * in /Applications, which the Mac App Store takes and device management
