@@ -3248,7 +3248,10 @@ clock and fails after two seconds, so the output tries the device again;
 `audio.Err` reports the failure. Formats register a magic prefix and a
 constructor as `image` does: WAV is built in, `audio/vorbis`, `audio/mp3`
 and `audio/flac` wrap pure Go decoders. `audio/aac` uses AudioToolbox,
-Media Foundation or GStreamer on desktops and go-aac elsewhere.
+Media Foundation or GStreamer on desktops and go-aac elsewhere for LC.
+In browsers, HE-AAC goes through WebCodecs on the stream's decoding
+goroutine. Its queued packets keep their overlap until a single flush
+at EOF. A seek discards the decoder and its pending frames.
 A file that starts with an ID3 tag is matched by what follows it.
 `audio/mp4` reads the container and leaves its packets to a codec
 registered by the sample entry's type (`mp4.RegisterCodec`): ALAC, an

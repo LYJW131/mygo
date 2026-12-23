@@ -41,7 +41,7 @@ type drainer interface {
 	Drain(dst []float32) ([]float32, error)
 }
 
-func newDecoder(r io.ReaderAt, size int64) (*decoder, error) {
+func newDecoder(r io.ReaderAt, size int64) (dec *decoder, err error) {
 	t, err := readTrack(r, size, true)
 	if err != nil {
 		return nil, err
@@ -51,6 +51,11 @@ func newDecoder(r io.ReaderAt, size int64) (*decoder, error) {
 		return nil, err
 	}
 	d := &decoder{r: r, codec: c, rate: c.SampleRate(), frames: -1}
+	defer func() {
+		if err != nil {
+			d.Close()
+		}
+	}()
 	if d.rate <= 0 {
 		return nil, errors.New("mp4: no sample rate")
 	}
@@ -96,6 +101,13 @@ func newDecoder(r io.ReaderAt, size int64) (*decoder, error) {
 func (d *decoder) SampleRate() int { return d.rate }
 func (d *decoder) Channels() int   { return 2 }
 func (d *decoder) Len() int64      { return d.frames }
+
+func (d *decoder) Close() error {
+	if c, ok := d.codec.(io.Closer); ok {
+		return c.Close()
+	}
+	return nil
+}
 
 // add adds a packet of size bytes at off, ending at end frames as the file
 // says.
@@ -208,6 +220,13 @@ func (d *decoder) Read(dst []float32) (int, error) {
 		out, err := d.codec.Decode(d.out[:0], d.packet)
 		d.out = out
 		if err != nil {
+			// A decoder that has failed, unlike a single bad packet,
+			// cannot recover by reading the rest of the file.
+			if c, ok := d.codec.(interface{ Err() error }); ok {
+				if failure := c.Err(); failure != nil {
+					return 0, failure
+				}
+			}
 			continue // a packet gone bad: on to the next
 		}
 		drop := min(d.skip, int64(len(out)/2))

@@ -121,3 +121,40 @@ func TestDecoderDoesNotDrainOnPacketReadError(t *testing.T) {
 		t.Fatalf("Drain called %d times after packet error, want none", codec.drainCalls)
 	}
 }
+
+type failingCodec struct {
+	delayedCodec
+	failure error
+	closed  bool
+}
+
+func (c *failingCodec) Decode(dst []float32, packet []byte) ([]float32, error) {
+	if packet[0] == 1 {
+		return dst, errors.New("bad packet")
+	}
+	c.failure = errors.New("decoder closed")
+	return dst, c.failure
+}
+
+func (c *failingCodec) Err() error { return c.failure }
+func (c *failingCodec) Close() error {
+	c.closed = true
+	return nil
+}
+
+func TestDecoderStopsOnCodecFailure(t *testing.T) {
+	c := &failingCodec{}
+	d := &decoder{
+		r: bytes.NewReader([]byte{1, 2, 3}), codec: c,
+		offs: []int64{0, 1, 2}, sizes: []int{1, 1, 1},
+	}
+	if n, err := d.Read(make([]float32, 4)); n != 0 || err == nil || err != c.failure {
+		t.Fatalf("read %d, %v, want the decoder failure", n, err)
+	}
+	if d.next != 2 || c.drainCalls != 0 {
+		t.Fatalf("read %d packets, drained %d times", d.next, c.drainCalls)
+	}
+	if err := d.Close(); err != nil || !c.closed {
+		t.Fatalf("closing the decoder: %v, codec closed: %v", err, c.closed)
+	}
+}

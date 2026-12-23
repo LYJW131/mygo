@@ -28,6 +28,9 @@ func init() {
 }
 
 // A Codec decodes the packets of a track, one at a time, to stereo.
+// A Decode error skips a bad packet unless the codec also reports a
+// failure through Err() error, which ends the read. A codec that owns
+// resources can implement io.Closer.
 type Codec interface {
 	// SampleRate returns the frames per second it decodes to.
 	SampleRate() int
@@ -108,8 +111,14 @@ func ReadTrack(r io.ReaderAt, size int64) (*Track, error) {
 
 // Decodable says whether a registered codec can open this track.
 func (t *Track) Decodable() bool {
-	_, err := openCodec(&track{Codec: t.Codec, Config: t.Config})
-	return err == nil
+	c, err := openCodec(&track{Codec: t.Codec, Config: t.Config})
+	if err != nil {
+		return false
+	}
+	if closer, ok := c.(io.Closer); ok {
+		closer.Close()
+	}
+	return true
 }
 
 // NewDecoder returns a decoder of the first sound track of the MP4 file r
@@ -117,7 +126,8 @@ func (t *Track) Decodable() bool {
 // packets as they are played, so a file still coming in plays as it comes
 // when r waits for the bytes asked of it: a fragmented one, a fragment at
 // a time, with its length from its segment index. One with no index is
-// read through for its length.
+// read through for its length. Closing the decoder closes the codec,
+// if it implements io.Closer, but not r.
 func NewDecoder(r io.ReadSeeker) (audio.Decoder, error) {
 	size, err := r.Seek(0, io.SeekEnd)
 	if err != nil {

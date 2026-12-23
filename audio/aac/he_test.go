@@ -1,14 +1,27 @@
-//go:build (darwin && !ios) || windows || (linux && !android && (amd64 || arm64 || loong64))
+//go:build (darwin && !ios) || windows || (linux && !android && (amd64 || arm64 || loong64)) || js
 
 package aac_test
 
 import (
+	"bytes"
+	_ "embed"
+	"errors"
 	"io"
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/egoist/mygo/audio/internal/audiotest"
+	"github.com/egoist/mygo/audio/mp4"
 )
+
+// Embed the fixtures so the playback test runs in a browser too.
+//
+//go:embed testdata/he.m4a
+var he []byte
+
+//go:embed testdata/he-v2.m4a
+var heV2 []byte
 
 // 1.6 seconds, 48 kHz stereo, 440 Hz left and 660 Hz right, encoded with
 // fdkaac -p 5 -b 64000 and -p 29 -b 32000. Both use an AAC-LC sync extension.
@@ -16,10 +29,17 @@ import (
 func TestHEAACPlayback(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
+		data   []byte
 		frames int64
-	}{{"he.m4a", 40 * 2048}, {"he-v2.m4a", 41 * 2048}} {
+	}{{"he.m4a", he, 40 * 2048}, {"he-v2.m4a", heV2, 41 * 2048}} {
 		t.Run(tc.name, func(t *testing.T) {
-			d := audiotest.Open(t, audiotest.Read(t, "testdata/"+tc.name), "mp4")
+			d, err := mp4.NewDecoder(bytes.NewReader(tc.data))
+			if runtime.GOOS == "js" && errors.Is(err, errors.ErrUnsupported) {
+				t.Skip(err)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 			if d.SampleRate() != 48000 || d.Channels() != 2 || d.Len() != tc.frames {
 				t.Fatalf("%d Hz, %d channels, %d frames", d.SampleRate(), d.Channels(), d.Len())
 			}

@@ -100,7 +100,7 @@ WAV（8 到 32 位整数 PCM，32 或 64 位浮点）开箱即支持。要启用
 | `audio/mp3` | MP3 | [tphakala/go-mp3](https://github.com/tphakala/go-mp3) |
 | `audio/aiff` | AIFF 和未压缩 AIFF-C | 内置 |
 | `audio/flac` | FLAC，也支持 MP4 容器中的 FLAC | [mewkiz/flac](https://github.com/mewkiz/flac) |
-| `audio/aac` | MP4（.m4a）和 ADTS（.aac）中的 AAC-LC；桌面端还支持 MP4 中的 HE-AAC v1/v2 | AudioToolbox、Media Foundation、GStreamer 或 [tphakala/go-aac](https://github.com/tphakala/go-aac)（仅 LC） |
+| `audio/aac` | MP4（.m4a）和 ADTS（.aac）中的 AAC-LC；桌面端和支持的浏览器还可解码 MP4 中的 HE-AAC v1/v2 | AudioToolbox、Media Foundation、GStreamer、WebCodecs 或 [tphakala/go-aac](https://github.com/tphakala/go-aac)（仅 LC） |
 | `audio/mp4` | MP4（.m4a、.mp4、.m4s），含 Apple Lossless（ALAC） | 内置 |
 
 以 ID3 标签开头的文件（MP3 如此，部分 FLAC 和 AAC 文件也如此），按标签之后的格式处理。
@@ -189,7 +189,9 @@ mp4.RegisterCodec("Opus", func(config []byte) (mp4.Codec, error) {
 })
 ```
 
-对于在 AudioSpecificConfig 中标明 HE-AAC（SBR）或 HE-AAC v2（SBR 和参数立体声）的 MP4 音轨，macOS 使用 AudioToolbox，Windows 使用 Media Foundation，Linux（amd64、arm64 和 loong64）使用 GStreamer（安装 libav 插件以提供 `avdec_aac`）。浏览器、iOS、Android 和其他平台使用 [tphakala/go-aac](https://github.com/tphakala/go-aac)（LGPL 2.1 或更高版本），仅支持 AAC-LC。
+对于在 AudioSpecificConfig 中标明 HE-AAC（SBR）或 HE-AAC v2（SBR 和参数立体声）的 MP4 音轨，macOS 使用 AudioToolbox，Windows 使用 Media Foundation，Linux（amd64、arm64 和 loong64）使用 GStreamer（安装 libav 插件以提供 `avdec_aac`）。浏览器使用 WebCodecs，需要安全上下文和支持 AAC 的 `AudioDecoder`。浏览器的 AAC-LC 解码仍和 iOS、Android 等平台一样使用 [tphakala/go-aac](https://github.com/tphakala/go-aac)（LGPL 2.1 或更高版本）。
+
+浏览器事件回调中可直接调用 `audio.OpenStream`，播放器会在独立的 goroutine 中读取音频。若用 `audio.DecodeSound` 将 HE-AAC 解码到内存，或自行读取数据包，请另起 goroutine 并让回调返回，以便浏览器事件循环交付解码结果。回调内的 `Decodable` 只能根据浏览器的媒体类型提示判断，回调外则会查询 WebCodecs 是否支持具体配置。开始解码后发生的错误可通过 `Player.Err()` 获取。
 
 ## 输出
 

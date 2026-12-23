@@ -5,12 +5,14 @@
 //
 //	import _ "github.com/egoist/mygo/audio/aac"
 //
-// All targets decode AAC-LC. The desktop decoders also support MP4 tracks
-// whose AudioSpecificConfig signals HE-AAC (SBR) or HE-AAC v2 (SBR and
-// parametric stereo). ADTS is AAC-LC only.
+// All targets decode AAC-LC. Desktops and browsers with AAC support in
+// WebCodecs also decode MP4 tracks whose AudioSpecificConfig signals
+// HE-AAC (SBR) or HE-AAC v2 (SBR and parametric stereo). ADTS is AAC-LC
+// only. A browser event handler can call audio.OpenStream directly;
+// read HE-AAC or call audio.DecodeSound on a separate goroutine.
 //
 // The desktop backends do not link go-aac. Browsers, iOS, Android and
-// other portable targets use go-aac, under the LGPL 2.1 or later.
+// other portable targets use go-aac for AAC-LC, under the LGPL 2.1 or later.
 package aac
 
 import (

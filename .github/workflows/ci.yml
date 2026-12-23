@@ -482,6 +482,8 @@ jobs:
             fi
           }
           jstest ./internal/web ./internal/gpu/gl
+          # WebCodecs callback safety and failures without a browser.
+          jstest ./audio/aac ./audio/mp4
           # The canvas engine's line breaking, with a canvas of its test's.
           jstest -run 'TestCanvas|TestKeepWords|TestClusterRunHost' ./internal/text
           # The router in the tab's URL and history, with a history of its test's.
