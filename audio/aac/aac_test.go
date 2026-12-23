@@ -146,15 +146,14 @@ func TestADTS(t *testing.T) {
 	}
 }
 
-// HE-AAC, with SBR, isn't decoded: a track of it says so.
-func TestHEAAC(t *testing.T) {
+func TestDecodable(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		config []byte
 		want   bool
 	}{
 		{"AAC-LC", []byte{0x12, 0x10}, true},
-		{"HE-AAC", []byte{0x2b, 0x12, 0x08}, false},
+		{"invalid SBR rate", []byte{0x2b, 0x12, 0x08}, false},
 	} {
 		tr := mp4.Track{Codec: "mp4a", Config: tt.config}
 		if got := tr.Decodable(); got != tt.want {

@@ -13,7 +13,7 @@ func TestParseASC(t *testing.T) {
 		t.Fatalf("config=%+v err=%v", config, err)
 	}
 	if _, err := parseASC([]byte{0x2b, 0x12, 0x08}); err == nil {
-		t.Fatal("HE-AAC was accepted")
+		t.Fatal("invalid SBR ratio 24000 to 44100 was accepted")
 	}
 	if _, err := parseASC([]byte{0x12}); err == nil {
 		t.Fatal("truncated ASC was accepted")
@@ -107,17 +107,65 @@ func float32SlicesEqual(a, b []float32) bool {
 	return true
 }
 
-func TestParseASCRejectsHEAAC(t *testing.T) {
+func TestParseASCRejectsInvalidHEAAC(t *testing.T) {
 	for _, objectType := range []int{5, 29} {
 		if _, err := parseASC(packASC(objectType, 4, 44100, 2)); err == nil {
-			t.Fatalf("HE-AAC object type %d was accepted", objectType)
+			t.Fatalf("truncated HE-AAC object type %d was accepted", objectType)
 		}
 	}
 	bits := []uint32{2, 4, 2, 0, 0, 0, 0x2b7, 5, 1, 3}
 	widths := []int{5, 4, 4, 1, 1, 1, 11, 5, 1, 4}
 	asc := packBits(bits, widths)
 	if _, err := parseASC(asc); err == nil {
-		t.Fatal("AAC-LC with an SBR sync extension was accepted")
+		t.Fatal("invalid SBR ratio 44100 to 48000 was accepted")
+	}
+	for name, asc := range map[string][]byte{
+		"non-LC core":       packBits([]uint32{5, 6, 2, 3, 1}, []int{5, 4, 4, 4, 5}),
+		"PS on stereo":      packBits([]uint32{29, 6, 2, 3, 2}, []int{5, 4, 4, 4, 5}),
+		"PS without SBR":    {0x13, 0x08, 0xa9, 0x10},
+		"PS after no SBR":   {0x13, 0x08, 0x56, 0xe5, 0x54, 0x88},
+		"960 frames":        {0x13, 0x14, 0x56, 0xe5, 0x98},
+		"missing SBR flag":  {0x13, 0x10, 0x56, 0xe5},
+		"reserved SBR rate": {0x13, 0x10, 0x56, 0xe5, 0xe8},
+		"missing frequency": {0x13, 0x10, 0x56, 0xe5, 0xf8},
+		"missing PS flag":   {0x13, 0x08, 0x56, 0xe5, 0x9d, 0x48},
+	} {
+		if _, err := parseASC(asc); err == nil {
+			t.Errorf("%s: accepted %x", name, asc)
+		}
+	}
+}
+
+func TestParseASCHEAAC(t *testing.T) {
+	for _, tc := range []struct {
+		asc []byte
+		ps  bool
+	}{
+		{[]byte{0x13, 0x10, 0x56, 0xe5, 0x98}, false},
+		{[]byte{0x13, 0x08, 0x56, 0xe5, 0x9d, 0x48, 0x80}, true},
+		{packBits([]uint32{5, 6, 2, 3, 2}, []int{5, 4, 4, 4, 5}), false},
+		{packBits([]uint32{29, 6, 1, 3, 2}, []int{5, 4, 4, 4, 5}), true},
+		{packBits([]uint32{5, 6, 2, 15, 48000, 2}, []int{5, 4, 4, 4, 24, 5}), false},
+	} {
+		c, err := parseASC(tc.asc)
+		if err != nil || c.rate != 24000 || c.SampleRate() != 48000 || c.PacketFrames() != 2048 || c.outputChannels() != 2 || c.ps != tc.ps {
+			t.Errorf("%x: %+v, %v", tc.asc, c, err)
+		}
+	}
+}
+
+func TestParseASCSingleRate(t *testing.T) {
+	for _, tc := range []struct {
+		asc     []byte
+		sbrRate int
+	}{
+		{[]byte{0x13, 0x10, 0x56, 0xe5, 0}, 0}, // SBR explicitly absent
+		{[]byte{0x13, 0x10, 0x56, 0xe5, 0xb0}, 24000},
+	} {
+		c, err := parseASC(tc.asc)
+		if err != nil || c.sbrRate != tc.sbrRate || c.SampleRate() != 24000 || c.PacketFrames() != 1024 {
+			t.Errorf("%x: %+v, %v", tc.asc, c, err)
+		}
 	}
 }
 

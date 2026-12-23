@@ -146,7 +146,7 @@ box. Import a format's package for its side effect, as with package
 | `audio/mp3` | MP3 | [tphakala/go-mp3](https://github.com/tphakala/go-mp3) |
 | `audio/aiff` | AIFF and uncompressed AIFF-C | built in |
 | `audio/flac` | FLAC, in MP4 too | [mewkiz/flac](https://github.com/mewkiz/flac) |
-| `audio/aac` | AAC-LC: in MP4 (.m4a), and ADTS (.aac) | AudioToolbox on macOS and Media Foundation on Windows; [tphakala/go-aac](https://github.com/tphakala/go-aac), under the LGPL, elsewhere |
+| `audio/aac` | AAC-LC in MP4 (.m4a) and ADTS (.aac); HE-AAC v1/v2 in MP4 on desktops | AudioToolbox, Media Foundation, GStreamer or [tphakala/go-aac](https://github.com/tphakala/go-aac) (LC only) |
 | `audio/mp4` | MP4 (.m4a, .mp4, .m4s), with Apple Lossless (ALAC) | built in |
 
 A file that starts with an ID3 tag, as MP3s do and some FLAC and AAC
@@ -250,7 +250,7 @@ length from its segment index (`sidx`), and one with no index is read
 through for its length as it opens. The encoder's priming, which an edit
 list says to skip, is skipped, and the padding of the last packet, so a
 track lasts what it was encoded from. A seek lands on the frame asked
-for; AAC's decodes the packet before too, whose sound overlaps it.
+for; AAC decodes earlier packets too, to reconstruct the sound there.
 
 `mp4.ReadTrack` describes a file's sound track from its movie header,
 without decoding it, for a music library scanning files: its codec, its
@@ -264,12 +264,12 @@ mp4.RegisterCodec("Opus", func(config []byte) (mp4.Codec, error) {
 })
 ```
 
-HE-AAC (AAC+, with SBR) does not decode: its files fail to open, and
-`Decodable` says so. On macOS and Windows, `audio/aac` calls the operating
-system's AudioToolbox or Media Foundation decoder through pure Go, so those
-builds contain no LGPL codec. Linux, iOS, and other targets use
-[tphakala/go-aac](https://github.com/tphakala/go-aac), which is under the LGPL
-2.1 or later.
+MP4 tracks that signal HE-AAC (SBR) or HE-AAC v2 (SBR and parametric
+stereo) in their AudioSpecificConfig use AudioToolbox on macOS, Media
+Foundation on Windows and GStreamer on Linux (amd64, arm64 and loong64;
+install the libav plugin for `avdec_aac`). Browsers, iOS, Android and
+other targets use [tphakala/go-aac](https://github.com/tphakala/go-aac)
+(LGPL 2.1 or later), which decodes AAC-LC only.
 
 ## The output
 

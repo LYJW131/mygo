@@ -321,15 +321,13 @@ type mftOutputDataBuffer struct {
 }
 
 type codec struct {
+	aacConfig
 	transform   uintptr
-	rate        int
-	channels    int
 	outChannels int
 	outFloat    bool
 }
 
 func configureOutput(transform uintptr, config aacConfig) (int, bool, error) {
-	_ = config
 	var floatType, pcmType uintptr
 	defer releaseCOM(&floatType)
 	defer releaseCOM(&pcmType)
@@ -346,6 +344,16 @@ func configureOutput(transform uintptr, config aacConfig) (int, bool, error) {
 		if failedHR(getGUID(available, &mfMTSubtype, &subtype)) {
 			releaseCOM(&available)
 			continue
+		}
+		// MFAudioFormat_AAC input describes the core. Only accept PCM
+		// with SBR and (for HE-AAC v2) stereo expansion applied.
+		if config.sbrRate != 0 {
+			var rate, channels uint32
+			if failedHR(getUINT32(available, &mfMTAudioSamplesPerSecond, &rate)) || int(rate) != config.SampleRate() ||
+				failedHR(getUINT32(available, &mfMTAudioNumChannels, &channels)) || int(channels) != config.outputChannels() {
+				releaseCOM(&available)
+				continue
+			}
 		}
 		var bits uint32
 		bitsHR := getUINT32(available, &mfMTAudioBitsPerSample, &bits)
@@ -384,6 +392,9 @@ func configureOutput(transform uintptr, config aacConfig) (int, bool, error) {
 		}
 	}
 	if output == 0 {
+		if config.sbrRate != 0 {
+			return 0, false, fmt.Errorf("aac: no HE-AAC output for %d Hz, %d channels", config.SampleRate(), config.outputChannels())
+		}
 		setErr = setOutput(0)
 	}
 	if failedHR(setErr) {
@@ -457,7 +468,7 @@ func NewCodec(asc []byte) (mp4.Codec, error) {
 			releaseCOM(&transform)
 			return setupErr
 		}
-		c = &codec{transform: transform, rate: config.rate, channels: config.channels, outChannels: outChannels, outFloat: outFloat}
+		c = &codec{transform: transform, aacConfig: config, outChannels: outChannels, outFloat: outFloat}
 		runtime.AddCleanup(c, func(transform uintptr) {
 			_ = withCOM(func() error {
 				comMethod(transform, comRelease)
@@ -473,10 +484,6 @@ func NewCodec(asc []byte) (mp4.Codec, error) {
 	}
 	return c, nil
 }
-
-func (c *codec) SampleRate() int   { return c.rate }
-func (c *codec) Preroll() int      { return 1 }
-func (c *codec) PacketFrames() int { return FrameLength }
 
 func (c *codec) Reset() {
 	_ = withCOM(func() error {
@@ -580,7 +587,7 @@ func (c *codec) drainOutput(decoded *[]float32) error {
 			if c.outFloat {
 				bytesPerSample = 4
 			}
-			expectedBytes := uint32(FrameLength * max(c.outChannels, 2) * bytesPerSample)
+			expectedBytes := uint32(c.PacketFrames() * max(c.outChannels, 2) * bytesPerSample)
 			bufferSize := max(info.cbSize, expectedBytes)
 			if hr, _, _ := procMFCreateSample.Call(uintptr(unsafe.Pointer(&outSample))); failedHR(hr) {
 				return fmt.Errorf("aac: MFCreateSample failed (HRESULT %#x)", uint32(hr))
@@ -611,7 +618,7 @@ func (c *codec) drainOutput(decoded *[]float32) error {
 		}
 		if uint32(hr) == mfETransformStreamChange || output.status&mftOutputDataBufferStatusMask == mftOutputDataBufferFormatChange {
 			releaseResult()
-			outChannels, outFloat, err := configureOutput(c.transform, aacConfig{rate: c.rate, channels: c.channels})
+			outChannels, outFloat, err := configureOutput(c.transform, c.aacConfig)
 			if err != nil {
 				return err
 			}

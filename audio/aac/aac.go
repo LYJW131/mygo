@@ -1,16 +1,16 @@
-// Package aac decodes AAC-LC for package audio, using AudioToolbox on macOS,
+// Package aac decodes AAC for package audio, using AudioToolbox on macOS,
 // Media Foundation on Windows, GStreamer on Linux, and github.com/tphakala/go-aac
 // elsewhere. It decodes MP4 (.m4a, and fragmented .m4s as DASH streams it),
 // through package audio/mp4, and ADTS (.aac). Import it for its side effect:
 //
 //	import _ "github.com/egoist/mygo/audio/aac"
 //
-// HE-AAC (AAC+, with SBR) and HE-AAC v2 it does not decode: their files
-// fail to open, and mp4.Track's Decodable says so of them.
+// All targets decode AAC-LC. The desktop decoders also support MP4 tracks
+// whose AudioSpecificConfig signals HE-AAC (SBR) or HE-AAC v2 (SBR and
+// parametric stereo). ADTS is AAC-LC only.
 //
-// The desktop native backends use only the operating system's decoder and
-// have no LGPL dependency. iOS, Android, and other targets use go-aac, which is
-// under the LGPL 2.1 or later.
+// The desktop backends do not link go-aac. Browsers, iOS, Android and
+// other portable targets use go-aac, under the LGPL 2.1 or later.
 package aac
 
 import (
@@ -31,7 +31,7 @@ func init() {
 	}
 }
 
-// FrameLength is how many frames each AAC packet decodes to.
+// FrameLength is how many frames an AAC-LC packet decodes to, before SBR.
 const FrameLength = 1024
 
 // adtsHeader reads an ADTS frame's header: its length in bytes, and its
