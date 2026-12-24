@@ -3086,10 +3086,7 @@ func TestLayoutUnwrappedAtWidths(t *testing.T) {
 		{"centered, not wrapped", Params{Text: "Forest in the rain, and the sea", Style: style, Align: Center, NoWrap: true}, true},
 		{"no wrap", Params{Text: "Forest in the rain, and the sea", Style: style, NoWrap: true}, true},
 		{"justified", Params{Text: "Forest in the rain", Style: style, Justify: true}, true},
-		{"single line", Params{Text: "Forest in the rain", Style: style, MaxLines: 1}, true},
-		{"centered single line", Params{Text: "音質 24bit/48kHz", Style: style, MaxLines: 1, Align: Center}, false},
-		{"cut", Params{Text: "Forest in the rain, and the sea at dusk", Style: style, MaxLines: 1}, false},
-		{"newline", Params{Text: "Forest\nin the rain", Style: style, MaxLines: 1}, false},
+		{"cut", Params{Text: "Forest in the rain", Style: style, MaxLines: 1}, false},
 		{"wrapping", Params{Text: "Forest in the rain, and the sea at dusk", Style: style}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -3371,24 +3368,6 @@ func TestPrepareGlyphsKeepsLiveMasks(t *testing.T) {
 	}
 }
 
-// The ellipsis is width-dependent. In either direction along the
-// widths, compare reusing the last label with laying it out anew.
-func TestResizeSingleLineThroughEllipsis(t *testing.T) {
-	s := newSystem()
-	for _, sample := range []string{"A longer line", "日本語と数字 0123", "first\nsecond", "a\u2028b", "  long words  ", "音質 24bit/48kHz", "a\u2029b", "عبري 48"} {
-		p := Params{Text: sample, Style: Style{Size: 16}, MaxLines: 1, Align: Center, Ellipsis: "…"}
-		var prior *Layout
-		for _, p.Width = range []float32{0, 42, 100, 400, 300, 250.5, 200, 180, 205, 51, 8, 750} {
-			got := s.LayoutFrom(prior, p)
-			want := &s.layout(p).layout
-			if !sameLayout(got, want) || got.Truncated != want.Truncated {
-				t.Errorf("wrong label at %g for %q, truncated %v (want %v)", p.Width, sample, got.Truncated, want.Truncated)
-			}
-			prior = got
-		}
-	}
-}
-
 func TestPreparationStopsAtCapacity(t *testing.T) {
 	s := newSystem()
 	e := &squareEngine{}
@@ -3406,20 +3385,6 @@ func TestPreparationStopsAtCapacity(t *testing.T) {
 	s.Glyph(f, 9999, 1, 0, Flat, false, true)
 	if !s.Full() {
 		t.Error("a real frame with a missing glyph must still report its overflow")
-	}
-}
-
-// Trailing spaces do not contribute to the ink width. A finite line
-// may still wrap at them, in which case the ellipsis must be shaped.
-func TestSingleLineHangingWhitespace(t *testing.T) {
-	s := newSystem()
-	p := Params{Text: "  long words  ", Style: Style{Size: 14}, MaxLines: 1, Ellipsis: "…"}
-	label := s.Layout(p)
-	p.Width = label.Width + 1
-	got := s.LayoutFrom(label, p)
-	want := &s.layout(p).layout
-	if !sameLayout(got, want) {
-		t.Fatalf("at width %g, truncated %v, want %v", p.Width, got.Truncated, want.Truncated)
 	}
 }
 

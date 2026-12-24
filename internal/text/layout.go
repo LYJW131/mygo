@@ -1476,25 +1476,7 @@ func (s *System) LayoutFrom(l *Layout, p Params) *Layout {
 // cuts none, and they fit p's width, or p does not wrap them.
 func alike(l *Layout, p Params) bool {
 	q := l.Params
-	// The width of a clipped label determines its ellipsis. A complete
-	// single line can instead reuse the shaping from its measurement pass.
-	if q.MaxLines > 0 {
-		if q.MaxLines != 1 || l.Truncated || len(l.Lines) != 1 || q.Indent != 0 || q.Spans != "" {
-			return false
-		}
-		// Realign from natural positions. A second shift of an already
-		// centered or right-aligned label can round its pens differently.
-		if q.Width > 0 && alignedAt(l, 0, q, q.Width) != 0 {
-			return false
-		}
-		// A trailing space may wrap even though its advance doesn't
-		// count toward the line width. Some typesetters only honor
-		// explicit separators when given a finite width.
-		if n := len(l.Runes); n != 0 && (hangs(l.Runes[n-1]) || strings.ContainsAny(q.Text, "\r\n\u2028\u2029")) {
-			return false
-		}
-	}
-	if unwrappedParams(q) != unwrappedParams(p) || !p.NoWrap && p.Width > 0 && l.Width > p.Width {
+	if q.MaxLines > 0 || unwrappedParams(q) != unwrappedParams(p) || !p.NoWrap && p.Width > 0 && l.Width > p.Width {
 		return false
 	}
 	for _, line := range l.Lines {
