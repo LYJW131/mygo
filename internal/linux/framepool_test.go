@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"image"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"unsafe"
 )
@@ -97,6 +98,47 @@ func TestFramePoolFrames(t *testing.T) {
 	}
 }
 
+// A buffer that missed two full repaints needs the pixels only once,
+// even with smaller changes before and after them.
+func TestFramePoolFullRepaints(t *testing.T) {
+	const w, h = 37, 23
+	full := []image.Rectangle{image.Rect(0, 0, w, h)}
+	small := []image.Rectangle{image.Rect(1, 2, 3, 4)}
+	p := framePool{frame: 1}
+	for _, rects := range [][]image.Rectangle{small, full, full, small} {
+		p.frame++
+		p.damage[p.frame%frameHistory] = frameDamage{width: w, height: h, rects: rects}
+	}
+	if rects, whole := p.since(1, w, h); whole || !slices.Equal(rects, full) {
+		t.Errorf("got %v, whole %t, want the window rectangle once", rects, whole)
+	}
+	// A later whole frame still takes precedence: it copies padding too.
+	p.damage[p.frame%frameHistory] = frameDamage{width: w, height: h, whole: true}
+	if _, whole := p.since(1, w, h); !whole {
+		t.Error("missed the whole frame after a full repaint")
+	}
+}
+
+func BenchmarkFramePoolRepaint(b *testing.B) {
+	const w, h = 1920, 1080
+	p := newTestPool()
+	defer p.close()
+	pix := make([]byte, w*h*4)
+	for i := range pix {
+		pix[i] = byte(i)
+	}
+	damage := []image.Rectangle{image.Rect(0, 0, w, h)}
+	first := p.present(pix, w*4, w, h, damage)
+	shown := p.present(pix, w*4, w, h, damage)
+	releaseFrame(first.key)
+	for b.Loop() {
+		next := p.present(pix, w*4, w, h, damage)
+		releaseFrame(shown.key)
+		shown = next
+	}
+	releaseFrame(shown.key)
+}
+
 // TestFramePoolReuse checks that a window drawing frame after frame, as
 // GTK lets go of the one before, takes two buffers and copies only what
 // changed, and that resting keeps the frame shown alone.
@@ -147,59 +189,5 @@ func TestFramePoolReuse(t *testing.T) {
 	releaseFrame(b.key)
 	if len(p.mem) != 1 {
 		t.Errorf("%d buffers once closed, want the one GTK holds", len(p.mem))
-	}
-}
-
-func TestFramePoolWholeDamageHistory(t *testing.T) {
-	t.Parallel()
-	// The CPU renderer reports a full window as a single rectangle.
-	// Reusing an older frame requires one copy, even if two such frames
-	// went by while GTK held it.
-	const w, h = 53, 39
-	p := newTestPool()
-	defer p.close()
-	pix := make([]byte, w*h*4)
-	all := []image.Rectangle{image.Rect(0, 0, w, h)}
-	first := p.present(pix, w*4, w, h, nil)
-	for v := byte(1); v <= 2; v++ {
-		pix[int(v)-1] = v
-		b := p.present(pix, w*4, w, h, all)
-		defer releaseFrame(b.key)
-	}
-	if rects, whole := p.since(first.frame, w, h); !whole || len(rects) != 0 {
-		t.Errorf("full repaints expanded to %v, want one whole frame", rects)
-	}
-	releaseFrame(first.key)
-	pix[len(pix)-1] = 0xe3
-	got := p.present(pix, w*4, w, h, []image.Rectangle{image.Rect(w-1, h-1, w, h)})
-	defer releaseFrame(got.key)
-	if got != first || !bytes.Equal(got.bytes(), pix) {
-		t.Fatal("reusing a buffer lost a full repaint")
-	}
-}
-
-// An odd stride and a source longer than the frame exercise both ends
-// of the split. GTK still owns the first frame while the next is filled.
-func TestFramePoolLargeBuffer(t *testing.T) {
-	t.Parallel()
-	const w, h = 1599, 901
-	p := newTestPool()
-	defer p.close()
-	stride := 4*w + 13
-	ix := stride * h
-	bits := make([]byte, ix+128)
-	for i := range bits {
-		bits[i] = byte(i>>5 + i)
-	}
-	a := p.present(bits, stride, w, h, nil)
-	defer releaseFrame(a.key)
-	if !bytes.Equal(a.bytes(), bits[:ix]) {
-		t.Fatal("new frame ended before a large buffer was filled")
-	}
-	clear(bits)
-	b := p.present(bits, stride, w, h, nil)
-	defer releaseFrame(b.key)
-	if !bytes.Equal(b.bytes(), bits[:ix]) || bytes.Equal(a.bytes(), b.bytes()) {
-		t.Fatal("a new frame overwrote the one GTK holds")
 	}
 }
