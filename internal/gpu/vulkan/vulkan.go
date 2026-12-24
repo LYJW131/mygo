@@ -1113,18 +1113,22 @@ func (r *Renderer) shaderSet(b gpu.Batch) (uintptr, error) {
 	return set, nil
 }
 
-// backdropFormat returns RGBA16Float when the device supports it as a color
-// attachment and sampled texture, keeping blurred effect backdrops free of
-// 8-bit staircase quantization even when the target frame is 8-bit.
+// backdropFormat returns RGBA16Float for wide frames and RGBA16Unorm for SDR
+// frames when supported, keeping blurred effect backdrops free of 8-bit
+// staircase quantization while representing every 8-bit level k/255 exactly
+// (257*k / 65535) for unblurred 1:1 backdrop reads.
 func (r *Renderer) backdropFormat() uint32 {
+	if r.cur.format == formatR16G16B16A16Float {
+		return formatR16G16B16A16Float
+	}
 	if r.backdropFmt != 0 {
 		return r.backdropFmt
 	}
 	var fp formatProperties
-	call(r.d.inst.getPhysicalDeviceFormatProperties, r.d.phys, formatR16G16B16A16Float, uintptr(unsafe.Pointer(&fp)))
+	call(r.d.inst.getPhysicalDeviceFormatProperties, r.d.phys, formatR16G16B16A16Unorm, uintptr(unsafe.Pointer(&fp)))
 	const need = formatFeatureColor | formatFeatureSampledImage
 	if fp.optimal&need == need {
-		r.backdropFmt = formatR16G16B16A16Float
+		r.backdropFmt = formatR16G16B16A16Unorm
 	} else {
 		r.backdropFmt = r.cur.format
 	}

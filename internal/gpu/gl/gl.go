@@ -66,10 +66,12 @@ const (
 	glUniformBuffer      = 0x8A11
 	glInvalidIndex       = 0xFFFFFFFF
 	glStreamDraw         = 0x88E0
+	glUnsignedShort      = 0x1403
 	glFloat              = 0x1406
 	glHalfFloat          = 0x140B
 	glRGBA32F            = 0x8814
 	glRGBA16F            = 0x881A
+	glRGBA16             = 0x805B
 	glUnsignedByte       = 0x1401
 	glTexture2D          = 0x0DE1
 	glTexture0           = 0x84C0
@@ -1723,20 +1725,32 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder, fb uint32) error {
 			glGenFramebuffers(1, &r.backdropFB[i])
 		}
 		glBindFramebuffer(glFramebuffer, r.backdropFB[i])
-		// Prefer RGBA16F for backdrop down/blur targets so smooth backdrops
-		// stay free of 8-bit staircase quantization; fall back to RGBA8 on
-		// ES/WebGL contexts without float color-buffer renderability.
-		tex := newTextureType(glRGBA16F, glRGBA, glHalfFloat, w, h, nil, 0)
-		glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, tex, 0)
-		if glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
-			glDeleteTextures(1, &tex)
-			tex = newTexture(glRGBA8, glRGBA, w, h, nil, 0)
-			glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, tex, 0)
-			if glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
-				glDeleteTextures(1, &tex)
-				*t = texture{}
-				return fmt.Errorf("gl: cannot draw into a %d×%d backdrop texture", w, h)
+		// Prefer RGBA16 (exact 16-bit unorm: k/255 = 257*k/65535 with 0 rounding
+		// error) on desktop GL, then RGBA16F on ES/WebGL with float render
+		// targets, falling back to RGBA8 otherwise.
+		var tex uint32
+		for _, cand := range [3]struct {
+			internal int32
+			typ      uint32
+		}{
+			{glRGBA16, glUnsignedShort},
+			{glRGBA16F, glHalfFloat},
+			{glRGBA8, glUnsignedByte},
+		} {
+			if r.es && cand.internal == glRGBA16 {
+				continue
 			}
+			tex = newTextureType(cand.internal, glRGBA, cand.typ, w, h, nil, 0)
+			glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, tex, 0)
+			if glCheckFramebufferState(glFramebuffer) == glFramebufferDone {
+				break
+			}
+			glDeleteTextures(1, &tex)
+			tex = 0
+		}
+		if tex == 0 {
+			*t = texture{}
+			return fmt.Errorf("gl: cannot draw into a %d×%d backdrop texture", w, h)
 		}
 		*t = texture{tex: tex, w: w, h: h}
 	}

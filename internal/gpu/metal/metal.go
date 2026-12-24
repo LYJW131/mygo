@@ -81,6 +81,9 @@ const (
 	pixelFormatR8Unorm    = 10
 	pixelFormatRGBA8Unorm = 70
 	pixelFormatBGRA8Unorm = 80
+	// pixelFormatRGBA16Unorm keeps SDR blurred backdrops free of 8-bit
+	// quantization while representing every 8-bit k/255 value exactly.
+	pixelFormatRGBA16Unorm = 110
 	// pixelFormatRGBA16Float holds the components of wide colors, which
 	// leave 0 to 1.
 	pixelFormatRGBA16Float = 115
@@ -412,8 +415,9 @@ type formatState struct {
 	holePipe, opaquePipe id
 	// downPipe and blurPipe draw the passes computing the backdrops of
 	// effects, into the textures of backdrop, the second only along rows.
-	downPipe, blurPipe id
-	backdrop           [2]texture
+	downPipe, blurPipe         id
+	backdropDown, backdropBlur id
+	backdrop                   [2]texture
 	// clear is a texel of the frame's color, cleared to it, which a frame
 	// drawn in part copies over what it redraws (see clearArea).
 	clear id
@@ -722,6 +726,8 @@ func (r *Renderer) makePipelines(f *formatState) (err error) {
 			release(&f.opaquePipe)
 			release(&f.downPipe)
 			release(&f.blurPipe)
+			release(&f.backdropDown)
+			release(&f.backdropBlur)
 		}
 	}()
 	if f.pipeline, err = r.newPipeline(lib, "ps", f.format, blendOver); err != nil {
@@ -1802,38 +1808,50 @@ func (r *Renderer) blurImage(cb id, img *scene.Image, bk scene.Backdrop) uintptr
 	return uintptr(out.tex)
 }
 
+// backdropFormat returns RGBA16Float for wide frames and RGBA16Unorm for SDR
+// frames, keeping blurred backdrops free of 8-bit quantization while keeping
+// every 8-bit k/255 level exact for unblurred 1:1 backdrop reads.
+func (f *formatState) backdropFormat() uint {
+	if f.format == pixelFormatRGBA16Float {
+		return pixelFormatRGBA16Float
+	}
+	return pixelFormatRGBA16Unorm
+}
+
 // readBackdrop encodes the passes computing the backdrop bk of what
-// target holds, into r.cur.backdrop[0] (RGBA16Float to keep blurred
-// backdrops free of 8-bit staircase quantization).
+// target holds, into r.cur.backdrop[0].
 func (r *Renderer) readBackdrop(cb, target id, bk scene.Backdrop) error {
 	f := r.cur
-	bf := &r.formats[1]
-	if bf.downPipe == 0 {
-		var err error
-		if bf.downPipe, err = r.passPipeline(r.lib, "down", pixelFormatRGBA16Float); err != nil {
-			return err
+	downPipe, blurPipe := f.downPipe, f.blurPipe
+	if bf := f.backdropFormat(); bf != f.format {
+		if f.backdropDown == 0 {
+			var err error
+			if f.backdropDown, err = r.passPipeline(r.lib, "down", bf); err != nil {
+				return err
+			}
 		}
-	}
-	if bf.blurPipe == 0 {
-		var err error
-		if bf.blurPipe, err = r.passPipeline(r.lib, "blur", pixelFormatRGBA16Float); err != nil {
-			return err
+		if f.backdropBlur == 0 {
+			var err error
+			if f.backdropBlur, err = r.passPipeline(r.lib, "blur", bf); err != nil {
+				return err
+			}
 		}
+		downPipe, blurPipe = f.backdropDown, f.backdropBlur
 	}
 	w, h := bk.Size()
 	p := gpu.DownPass(bk, [2]int32{})
-	if err := r.pass(cb, bf.downPipe, target, f.backdrop[0].tex, w, h, &p); err != nil {
+	if err := r.pass(cb, downPipe, target, f.backdrop[0].tex, w, h, &p); err != nil {
 		return err
 	}
 	if bk.Radius == 0 {
 		return nil
 	}
 	p = gpu.BlurPass(bk, [2]int32{1, 0})
-	if err := r.pass(cb, bf.blurPipe, f.backdrop[0].tex, f.backdrop[1].tex, w, h, &p); err != nil {
+	if err := r.pass(cb, blurPipe, f.backdrop[0].tex, f.backdrop[1].tex, w, h, &p); err != nil {
 		return err
 	}
 	p = gpu.BlurPass(bk, [2]int32{0, 1})
-	return r.pass(cb, bf.blurPipe, f.backdrop[1].tex, f.backdrop[0].tex, w, h, &p)
+	return r.pass(cb, blurPipe, f.backdrop[1].tex, f.backdrop[0].tex, w, h, &p)
 }
 
 // pass encodes drawing the w×h texels at the start of dst with pipe,
@@ -1871,7 +1889,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	for i := range f.backdrop {
 		t := &f.backdrop[i]
 		release(&t.tex)
-		if t.tex = r.newTexture(w, h, pixelFormatRGBA16Float, usageRenderTarget|usageShaderRead, nil, 0); t.tex == 0 {
+		if t.tex = r.newTexture(w, h, f.backdropFormat(), usageRenderTarget|usageShaderRead, nil, 0); t.tex == 0 {
 			t.w, t.h = 0, 0
 			return errors.New("metal: cannot create a backdrop texture")
 		}
@@ -2464,6 +2482,8 @@ func (r *Renderer) Release() {
 			release(&f.opaquePipe)
 			release(&f.downPipe)
 			release(&f.blurPipe)
+			release(&f.backdropDown)
+			release(&f.backdropBlur)
 			release(&f.clear)
 			for _, p := range f.effects {
 				release(&p.pipe)

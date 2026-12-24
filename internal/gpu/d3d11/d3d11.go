@@ -134,7 +134,7 @@ const (
 const (
 	formatR32G32B32A32Float = 2
 	formatR8G8B8A8Unorm     = 28
-	formatR16G16B16A16Float = 10
+	formatR16G16B16A16Unorm = 11
 	formatB8G8R8A8Unorm     = 87
 	formatR8Unorm           = 61
 
@@ -1788,7 +1788,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	if w > r.backdrop[0].w || h > r.backdrop[0].h {
 		w, h = max(w+w/4, r.backdrop[0].w), max(h+h/4, r.backdrop[0].h)
 		for i := range r.backdrop {
-			if err := r.newTargetFormat(&r.backdrop[i], w, h, formatR16G16B16A16Float, true); err != nil {
+			if err := r.newTargetFormat(&r.backdrop[i], w, h, formatR16G16B16A16Unorm, true); err != nil {
 				return err
 			}
 		}

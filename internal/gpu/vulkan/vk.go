@@ -392,6 +392,7 @@ const (
 	formatR8G8Unorm         = 16
 	formatR8G8B8A8Unorm     = 37
 	formatB8G8R8A8Unorm     = 44
+	formatR16G16B16A16Unorm = 91
 	formatR16G16B16A16Float = 97
 
 	imageType2D          = 1
