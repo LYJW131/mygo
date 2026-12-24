@@ -183,9 +183,10 @@ type Renderer struct {
 	recording bool
 	cb        uintptr
 
-	formats [2]formatState
-	cur     *formatState
-	wide    bool
+	formats     [2]formatState
+	cur         *formatState
+	wide        bool
+	backdropFmt uint32
 
 	mask, color atlasImage
 	// atlases are the atlases of the frame being drawn: a canvas's scene
@@ -1112,6 +1113,24 @@ func (r *Renderer) shaderSet(b gpu.Batch) (uintptr, error) {
 	return set, nil
 }
 
+// backdropFormat returns RGBA16Float when the device supports it as a color
+// attachment and sampled texture, keeping blurred effect backdrops free of
+// 8-bit staircase quantization even when the target frame is 8-bit.
+func (r *Renderer) backdropFormat() uint32 {
+	if r.backdropFmt != 0 {
+		return r.backdropFmt
+	}
+	var fp formatProperties
+	call(r.d.inst.getPhysicalDeviceFormatProperties, r.d.phys, formatR16G16B16A16Float, uintptr(unsafe.Pointer(&fp)))
+	const need = formatFeatureColor | formatFeatureSampledImage
+	if fp.optimal&need == need {
+		r.backdropFmt = formatR16G16B16A16Float
+	} else {
+		r.backdropFmt = r.cur.format
+	}
+	return r.backdropFmt
+}
+
 // fitBackdrop makes the images of backdrops as large as the scene built
 // needs, ready to be sampled.
 func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
@@ -1120,6 +1139,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	if w == 0 {
 		return nil
 	}
+	bf := r.backdropFormat()
 	if f.backdrop[0] == nil || f.backdrop[0].w < w || f.backdrop[0].h < h {
 		// Somewhat larger, so that a pane growing does not make them
 		// again every frame.
@@ -1128,7 +1148,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 		}
 		for i := range f.backdrop {
 			r.drop(f.backdrop[i])
-			im, err := r.newImage(w, h, f.format, imageUsageColor|imageUsageSampled)
+			im, err := r.newImage(w, h, bf, imageUsageColor|imageUsageSampled)
 			if err != nil {
 				// None, for the next frame to make them all again: the
 				// passes take them together.
@@ -1151,21 +1171,22 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 // holds, into r.cur.backdrop[0], outside rendering.
 func (r *Renderer) readBackdrop(target *vkImage, bk scene.Backdrop) error {
 	f := r.cur
+	bf := r.backdropFormat()
 	w, h := bk.Size()
 	p := gpu.DownPass(bk, [2]int32{})
 	r.barrier(target, layoutShaderRead)
-	if err := r.pass(false, f.format, target, f.backdrop[0], w, h, &p); err != nil {
+	if err := r.pass(false, bf, target, f.backdrop[0], w, h, &p); err != nil {
 		return err
 	}
 	if bk.Radius == 0 {
 		return nil
 	}
 	p = gpu.BlurPass(bk, [2]int32{1, 0})
-	if err := r.pass(true, f.format, f.backdrop[0], f.backdrop[1], w, h, &p); err != nil {
+	if err := r.pass(true, bf, f.backdrop[0], f.backdrop[1], w, h, &p); err != nil {
 		return err
 	}
 	p = gpu.BlurPass(bk, [2]int32{0, 1})
-	return r.pass(true, f.format, f.backdrop[1], f.backdrop[0], w, h, &p)
+	return r.pass(true, bf, f.backdrop[1], f.backdrop[0], w, h, &p)
 }
 
 // pass records drawing the w×h texels at the start of dst with the down

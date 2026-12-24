@@ -37,6 +37,11 @@ vec3 glassTone(vec3 c, vec4 tone) {
 	return clamp(t + (c - l) * k, 0.0, 1.0);
 }
 
+float glassDither(vec2 p, Effect e) {
+	vec2 px = floor(framePoint(e, p));
+	return (fract(52.982919 * fract(dot(px.yx, vec2(0.06711056, 0.00583715)))) - 0.5) * (254.0 / 255.0) / 255.0;
+}
+
 vec4 effect(vec2 p, Effect e) {
 	float t = max(-sdRoundRect(p, e.rect, e.radii), 0.0);
 	float bezel = e.p0.x;
@@ -57,5 +62,6 @@ vec4 effect(vec2 p, Effect e) {
 		float l = abs(n.x * e.p3.x + n.y * e.p3.y);
 		c += (l - c) * a;
 	}
+	c = clamp(c + vec3(glassDither(p, e)), 0.0, 1.0);
 	return vec4(c, 1.0);
 }

@@ -82,5 +82,22 @@ func (px *pixels) Color(x, y float32, b *scene.BackdropImage) [4]float32 {
 			c[i] += (l - c[i]) * a
 		}
 	}
+	n := glassDither(x, y, b)
+	for i := range c {
+		c[i] = min(max(c[i]+n, 0), 1)
+	}
 	return [4]float32{c[0], c[1], c[2], 1}
+}
+
+// glassDither computes half-level interleaved gradient noise anchored to integer
+// destination frame pixels (|n| <= 0.498/255), matching the GPU glass shaders.
+func glassDither(x, y float32, b *scene.BackdropImage) float32 {
+	fx, fy := b.Transform.Point(x, y)
+	px := math.Floor(float64(fx))
+	py := math.Floor(float64(fy))
+	d := py*0.06711056 + px*0.00583715
+	f1 := d - math.Floor(d)
+	v := 52.982919 * f1
+	f2 := v - math.Floor(v)
+	return float32((f2 - 0.5) * (254.0 / 255.0) / 255.0)
 }

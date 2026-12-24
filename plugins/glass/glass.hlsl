@@ -38,6 +38,11 @@ float3 glassTone(float3 c, float4 tone) {
 	return saturate(t + (c - l) * k);
 }
 
+float glassDither(float2 p, Effect e) {
+	float2 px = floor(framePoint(e, p));
+	return (frac(52.982919 * frac(dot(px.yx, float2(0.06711056, 0.00583715)))) - 0.5) * (254.0 / 255.0) / 255.0;
+}
+
 float4 effect(float2 p, Effect e) {
 	float t = max(-sdRoundRect(p, e.rect, e.radii), 0);
 	float bezel = e.p0.x;
@@ -58,5 +63,6 @@ float4 effect(float2 p, Effect e) {
 		float l = abs(n.x * e.p3.x + n.y * e.p3.y);
 		c += (l - c) * a;
 	}
+	c = saturate(c + glassDither(p, e));
 	return float4(c, 1);
 }

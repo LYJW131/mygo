@@ -738,10 +738,14 @@ func (r *Renderer) makePipelines(f *formatState) (err error) {
 	} else if f.opaquePipe, err = r.newPipeline(lib, "ps", f.format, blendNone); err != nil {
 		return err
 	}
-	if f.downPipe, err = r.passPipeline(lib, "down", f.format); err != nil {
-		return err
+	if f.downPipe == 0 {
+		if f.downPipe, err = r.passPipeline(lib, "down", f.format); err != nil {
+			return err
+		}
 	}
-	f.blurPipe, err = r.passPipeline(lib, "blur", f.format)
+	if f.blurPipe == 0 {
+		f.blurPipe, err = r.passPipeline(lib, "blur", f.format)
+	}
 	return err
 }
 
@@ -1799,23 +1803,37 @@ func (r *Renderer) blurImage(cb id, img *scene.Image, bk scene.Backdrop) uintptr
 }
 
 // readBackdrop encodes the passes computing the backdrop bk of what
-// target holds, into r.cur.backdrop[0].
+// target holds, into r.cur.backdrop[0] (RGBA16Float to keep blurred
+// backdrops free of 8-bit staircase quantization).
 func (r *Renderer) readBackdrop(cb, target id, bk scene.Backdrop) error {
 	f := r.cur
+	bf := &r.formats[1]
+	if bf.downPipe == 0 {
+		var err error
+		if bf.downPipe, err = r.passPipeline(r.lib, "down", pixelFormatRGBA16Float); err != nil {
+			return err
+		}
+	}
+	if bf.blurPipe == 0 {
+		var err error
+		if bf.blurPipe, err = r.passPipeline(r.lib, "blur", pixelFormatRGBA16Float); err != nil {
+			return err
+		}
+	}
 	w, h := bk.Size()
 	p := gpu.DownPass(bk, [2]int32{})
-	if err := r.pass(cb, f.downPipe, target, f.backdrop[0].tex, w, h, &p); err != nil {
+	if err := r.pass(cb, bf.downPipe, target, f.backdrop[0].tex, w, h, &p); err != nil {
 		return err
 	}
 	if bk.Radius == 0 {
 		return nil
 	}
 	p = gpu.BlurPass(bk, [2]int32{1, 0})
-	if err := r.pass(cb, f.blurPipe, f.backdrop[0].tex, f.backdrop[1].tex, w, h, &p); err != nil {
+	if err := r.pass(cb, bf.blurPipe, f.backdrop[0].tex, f.backdrop[1].tex, w, h, &p); err != nil {
 		return err
 	}
 	p = gpu.BlurPass(bk, [2]int32{0, 1})
-	return r.pass(cb, f.blurPipe, f.backdrop[1].tex, f.backdrop[0].tex, w, h, &p)
+	return r.pass(cb, bf.blurPipe, f.backdrop[1].tex, f.backdrop[0].tex, w, h, &p)
 }
 
 // pass encodes drawing the w×h texels at the start of dst with pipe,
@@ -1853,7 +1871,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	for i := range f.backdrop {
 		t := &f.backdrop[i]
 		release(&t.tex)
-		if t.tex = r.newTexture(w, h, f.format, usageRenderTarget|usageShaderRead, nil, 0); t.tex == 0 {
+		if t.tex = r.newTexture(w, h, pixelFormatRGBA16Float, usageRenderTarget|usageShaderRead, nil, 0); t.tex == 0 {
 			t.w, t.h = 0, 0
 			return errors.New("metal: cannot create a backdrop texture")
 		}

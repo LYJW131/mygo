@@ -472,3 +472,52 @@ func TestGroupMergesNearPanes(t *testing.T) {
 		t.Errorf("the gap between unmerged panes is %v, not the background", p)
 	}
 }
+
+// TestGlassDithersSmoothBackdrop checks that a large tinted Glass pane over a
+// shallow smooth gradient preserves fractional tonal steps via half-level IGN
+// dithering instead of collapsing into wide flat 8-bit plateaus.
+func TestGlassDithersSmoothBackdrop(t *testing.T) {
+	view := func() {
+		ui.Box().Style(
+			style.Width(style.Fill), style.Height(style.Fill),
+			ui.GradientFill(ui.LinearGradient{
+				From:  style.RGB(20, 26, 44),
+				To:    style.RGB(38, 48, 76),
+				Angle: 180,
+			}),
+		).Children(func() {
+			ui.Box().Style(at(20, 20, 160, 260, 24)).
+				Material(Glass{Clarity: 0.42, Tint: style.RGBA(14, 16, 24, 0.30)})
+		})
+	}
+	tt := ui.NewTester(view, 200, 300)
+	tt.SetDark(true)
+	tt.SetScale(2)
+	img := tt.Image()
+	// Sample interior of the glass pane (well away from the 36-DIP bezel rim).
+	var total, flat int
+	for y := 160; y <= 440; y += 8 {
+		for x := 120; x <= 280; x += 8 {
+			total++
+			base := img.RGBAAt(x, y).B
+			same := true
+			for dy := range 8 {
+				for dx := range 8 {
+					if img.RGBAAt(x+dx, y+dy).B != base {
+						same = false
+						break
+					}
+				}
+				if !same {
+					break
+				}
+			}
+			if same {
+				flat++
+			}
+		}
+	}
+	if flat*2 > total {
+		t.Errorf("tinted glass over smooth gradient collapsed into %d/%d flat 8x8 blocks (8-bit banding)", flat, total)
+	}
+}

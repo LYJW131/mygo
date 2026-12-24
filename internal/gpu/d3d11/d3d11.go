@@ -134,6 +134,7 @@ const (
 const (
 	formatR32G32B32A32Float = 2
 	formatR8G8B8A8Unorm     = 28
+	formatR16G16B16A16Float = 10
 	formatB8G8R8A8Unorm     = 87
 	formatR8Unorm           = 61
 
@@ -1787,7 +1788,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 	if w > r.backdrop[0].w || h > r.backdrop[0].h {
 		w, h = max(w+w/4, r.backdrop[0].w), max(h+h/4, r.backdrop[0].h)
 		for i := range r.backdrop {
-			if err := r.newTarget(&r.backdrop[i], w, h, true); err != nil {
+			if err := r.newTargetFormat(&r.backdrop[i], w, h, formatR16G16B16A16Float, true); err != nil {
 				return err
 			}
 		}
@@ -1798,11 +1799,15 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 // newTarget makes t a w×h texture of the back buffer's format, which
 // shaders read and, when drawn, draw into.
 func (r *Renderer) newTarget(t *texture, w, h int, drawn bool) error {
+	return r.newTargetFormat(t, w, h, formatB8G8R8A8Unorm, drawn)
+}
+
+func (r *Renderer) newTargetFormat(t *texture, w, h int, format uint32, drawn bool) error {
 	free(&t.rtv)
 	free(&t.srv)
 	free(&t.tex)
 	*t = texture{}
-	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: formatB8G8R8A8Unorm, SampleCount: 1,
+	desc := texture2DDesc{Width: uint32(w), Height: uint32(h), MipLevels: 1, ArraySize: 1, Format: format, SampleCount: 1,
 		Usage: usageDefault, BindFlags: bindShaderResource}
 	if drawn {
 		desc.BindFlags |= bindRenderTarget
