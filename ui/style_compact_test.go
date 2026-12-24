@@ -1036,7 +1036,7 @@ func TestStyleCompactionStaleIDs(t *testing.T) {
 			t.Fatalf("made in slot %d, not %d", got&styleSlotMask, slot)
 		}
 		st.gens[slot], st.hashed[slot] = uint16(id>>styleSlotBits), hashOwn
-		return *st.list[slot], slot
+		return st.list[slot], slot
 	}
 	t.Run("bundle", func(t *testing.T) {
 		// The late button's style, which it holds.

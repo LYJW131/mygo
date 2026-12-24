@@ -314,7 +314,7 @@ func (e *engine) measureWidths(id nodeID) (most, least float32) {
 			count++
 			continue
 		}
-		cs := e.styles.list[cn.rstyle&styleSlotMask]
+		cs := &e.styles.list[cn.rstyle&styleSlotMask]
 		cmW, clW = e.intrinsicPair(c)
 		f := float32(1)
 		if row {
@@ -382,7 +382,7 @@ func (e *engine) measureWidthsGrouped(id nodeID, pad float32, row, wrap bool, ga
 		if cm.flags&lmOutOfFlow != 0 {
 			continue
 		}
-		cs := e.styles.list[cn.rstyle&styleSlotMask]
+		cs := &e.styles.list[cn.rstyle&styleSlotMask]
 		cmW, clW := e.intrinsicPair(c)
 		f := float32(1)
 		if row {

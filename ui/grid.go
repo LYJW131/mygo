@@ -132,7 +132,7 @@ func (g *gridState) GridBegin(gid uint32) (*gridlayout.Grid, []gridlayout.Item, 
 			it.Justify = defJustify
 			it.Align = defAlign
 		} else {
-			cs := styles[slot]
+			cs := &styles[slot]
 			it = gridlayout.Item{
 				Col: max(int(cs.ColumnStart), 0), Row: max(int(cs.RowStart), 0),
 				ColSpan: int(cs.ColumnSpan), RowSpan: int(cs.RowSpan),

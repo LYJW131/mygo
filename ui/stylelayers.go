@@ -218,7 +218,7 @@ func (e *engine) mergeLayers(id nodeID) uint32 {
 	if !reused {
 		slot = t.reserve()
 	}
-	m := t.list[slot]
+	m := &t.list[slot]
 	*m = *t.get(first)
 	seenFirst := false
 	for _, l := range ls {

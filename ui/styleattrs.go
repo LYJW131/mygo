@@ -410,7 +410,7 @@ func (t *styleTable) dynamicID(x style.Attr, prev uint32, own bool, ping *[2]uin
 				if oldID := ping[pi]; oldID != 0 && t.valid(oldID) && t.hashed[oldID&styleSlotMask] == hashOwn {
 					slot := oldID & styleSlotMask
 					if nextGen := (t.gens[slot] + 1) & styleGenMask; nextGen != 0 {
-						m := t.list[slot]
+						m := &t.list[slot]
 						*m = cstyle{}
 						sa.DecodeConsts(m.p(), b.Consts)
 						if sa.HasStates(m.p()) {
@@ -431,7 +431,7 @@ func (t *styleTable) dynamicID(x style.Attr, prev uint32, own bool, ping *[2]uin
 				}
 			}
 			slot := t.reserve()
-			m := t.list[slot]
+			m := &t.list[slot]
 			sa.DecodeConsts(m.p(), b.Consts)
 			if sa.HasStates(m.p()) {
 				t.canonStates(m)
