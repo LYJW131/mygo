@@ -808,7 +808,12 @@ func (s *System) Reuse() {
 	releaseClosedFonts()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.setLanguage("")
+	if s.lang != "" {
+		s.lang = ""
+		s.gen++
+		s.clearLayouts()
+		clear(s.marks)
+	}
 	// What the engine keeps of the last window's shaping (Core Text's
 	// typesetters) goes, as when windows go idle, and the layouts kept count
 	// as unused by the frames to come, as none of the next window's drew
@@ -917,9 +922,6 @@ func (s *System) start(e engine) {
 	if u, ok := e.(uiFamilySetter); ok {
 		u.setUIFamily(s.uiFamily)
 	}
-	if l, ok := e.(metricsLanguageSetter); ok {
-		l.setMetricsLanguage(s.lang)
-	}
 	if f, ok := e.(fontRenderer); ok && s.rendering != nil {
 		r := s.rendering
 		f.setFontRendering(r[0], r[1], r[2])
@@ -1010,10 +1012,6 @@ type shapingKeeper interface {
 // interface font from the app.
 type uiFamilySetter interface{ setUIFamily(family string) }
 
-// metricsLanguageSetter lets an engine reuse the metrics computed while
-// shaping the interface language. It must not change a font's metrics.
-type metricsLanguageSetter interface{ setMetricsLanguage(tag string) }
-
 // fontRenderer is an engine that takes the desktop's settings for
 // rasterizing text from the app (platform.FontRendering).
 type fontRenderer interface {
@@ -1077,17 +1075,10 @@ func (s *System) SetUIFamily(family string) {
 func (s *System) SetLanguage(tag string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.setLanguage(tag)
-}
-
-func (s *System) setLanguage(tag string) {
 	if tag == s.lang {
 		return
 	}
 	s.lang = tag
-	if l, ok := s.eng.(metricsLanguageSetter); ok {
-		l.setMetricsLanguage(tag)
-	}
 	s.gen++
 	s.clearLayouts()
 	clear(s.marks)

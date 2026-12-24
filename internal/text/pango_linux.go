@@ -95,6 +95,8 @@ type (
 		shapeEngine, langEngine  uintptr
 		font                     uintptr
 		level                    uint8
+		_                        [3]uint8 // gravity, flags, script
+		language                 uintptr
 	}
 	pangoGlyphString struct {
 		numGlyphs   int32
@@ -473,8 +475,7 @@ type pangoEngine struct {
 	// desktop's settings (setFontRendering), as GTK has its labels draw.
 	antialias, hintStyle, subpixels int32
 	// languages are the PangoLanguages of tags.
-	languages       map[string]uintptr
-	metricsLanguage uintptr
+	languages map[string]uintptr
 	// hanFamilies are the families fontconfig picks for the languages
 	// writing Han, by language and generic family (hanFamily).
 	hanFamilies map[[2]string]string
@@ -540,13 +541,6 @@ func (e *pangoEngine) applyOptions() {
 	l.cairoFontOptionsDestroy(opts)
 	if l.contextSetRoundPositions != nil {
 		l.contextSetRoundPositions(e.context, int32(gTrue))
-	}
-}
-
-func (e *pangoEngine) setMetricsLanguage(tag string) {
-	e.metricsLanguage = 0
-	if tag != "" {
-		e.metricsLanguage = e.language(tag)
 	}
 }
 
@@ -772,13 +766,16 @@ func (e *pangoEngine) font(style Style) *Font {
 	if font == 0 {
 		return nil
 	}
-	f := e.fontOf(font)
+	f := e.fontOf(font, 0)
 	pangoUnref(font)
 	return f
 }
 
-// fontOf returns the Font of a PangoFont.
-func (e *pangoEngine) fontOf(font uintptr) *Font {
+// fontOf returns the Font of a PangoFont. For a run, ask for metrics in
+// the language Pango laid it out in: PangoCairo caches them by language
+// sample and lays the sample out on a miss. Only the approximate widths,
+// which we don't use, depend on the sample.
+func (e *pangoEngine) fontOf(font, language uintptr) *Font {
 	if f, ok := e.fonts[font]; ok {
 		return f
 	}
@@ -803,10 +800,7 @@ func (e *pangoEngine) fontOf(font uintptr) *Font {
 			}
 		}
 	}
-	// PangoCairo caches metrics by the language's sample text. Use
-	// the interface language to share the metrics the layout needs.
-	// Only the unused approximate widths depend on the sample.
-	if m := l.fontGetMetrics(font, e.metricsLanguage); m != 0 {
+	if m := l.fontGetMetrics(font, language); m != 0 {
 		f.Ascent = float32(l.metricsGetAscent(m)) / pangoScale
 		f.Descent = float32(l.metricsGetDescent(m)) / pangoScale
 		// Hinted metrics are whole pixels (DIPs), rounded up.
@@ -1172,7 +1166,7 @@ func (e *pangoEngine) layoutLines(text []rune, style Style, spans []Span, width 
 		for r := line.runs; r != nil; r = r.next {
 			run := (*pangoGlyphItem)(r.data)
 			item, gs := run.item, run.glyphs
-			f := e.fontOf(item.font)
+			f := e.fontOf(item.font, item.language)
 			sr := shapedRun{font: f, start: at(item.offset), end: at(item.offset + item.length)}
 			if gs.numGlyphs > 0 {
 				infos := unsafe.Slice(gs.glyphs, gs.numGlyphs)

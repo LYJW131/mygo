@@ -90,43 +90,59 @@ func TestPangoHanPunctBetweenLatin(t *testing.T) {
 	}
 }
 
-// PangoCairo lays out a sample on the first query for a language.
-// Observe the real requests across a locale change and a reused window.
-func TestPangoMetricsUseTheWindowLanguage(t *testing.T) {
-	s := newSystem()
+// Pango has already chosen a language for each run, which need not be
+// the interface language. Use distinct sizes so neither run's font has
+// had its metrics read as the style's font.
+func TestPangoRunMetricsLanguage(t *testing.T) {
+	s := New()
 	defer s.CloseEngine()
-	s.SetLanguage("zh-Hans")
+	s.SetLanguage("de")
 	e, ok := s.engine().(*pangoEngine)
 	if !ok {
 		t.Skip("Pango unavailable")
 	}
 	get := pangoLib.fontGetMetrics
 	defer func() { pangoLib.fontGetMetrics = get }()
-	var want uintptr
-	calls := 0
+	seen := map[uintptr]uintptr{}
 	pangoLib.fontGetMetrics = func(font, lang uintptr) uintptr {
-		calls++
-		if lang != want {
-			t.Errorf("metrics requested in another language for %q", s.lang)
-		}
+		seen[font] = lang
 		return get(font, lang)
 	}
-	check := func(size float32) {
+	l := s.Layout(Params{
+		Text:  "Hallo bonjour",
+		Style: Style{Size: 12},
+		Spans: EncodeSpans([]Span{{End: 6, Size: 17}, {End: 13, Size: 20, Lang: "fr"}}),
+	})
+	gs := l.Lines[0].Glyphs
+	check := func(f *Font, tag string) {
 		t.Helper()
-		calls = 0
-		s.Layout(Params{Text: "Music 音楽", Style: Style{Size: size}})
-		if calls == 0 {
-			t.Fatal("expected metrics of a new font")
+		if seen[f.native] != e.language(tag) {
+			t.Errorf("metrics of the %s run requested in another language", tag)
 		}
 	}
-	want = e.language("zh-Hans")
-	check(13)
-	s.SetLanguage("ja")
-	want = e.language("ja")
-	check(19)
-	s.Reuse()
-	want = 0
-	check(27)
+	check(gs[0].Font, "de")
+	check(gs[len(gs)-1].Font, "fr")
+}
+
+// A fresh font map each time: once a font is known, its metrics are
+// cached by both Pango and the text system.
+func BenchmarkPangoFirstLayout(b *testing.B) {
+	for _, c := range []struct{ tag, text string }{
+		{"en", "Account settings"}, {"zh-CN", "账户设置"}, {"ja", "アカウント設定"}, {"ko", "계정 설정"},
+	} {
+		b.Run(c.tag, func(b *testing.B) {
+			for b.Loop() {
+				s := New()
+				s.SetLanguage(c.tag)
+				for _, weight := range []int{400, 600} {
+					for _, size := range []float32{12, 13, 14, 16, 20} {
+						s.Layout(Params{Text: c.text, Style: Style{Size: size, Weight: weight}})
+					}
+				}
+				s.CloseEngine()
+			}
+		})
+	}
 }
 
 // A flex item may give text exactly the width of its unconstrained
