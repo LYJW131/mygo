@@ -39,6 +39,50 @@ func offscreen(t *testing.T, es bool, w, h int) (read func() []byte) {
 	}
 }
 
+// A frame drawing straight into its target need not ask GL what it is.
+// Passes that leave it must put it back, even when it isn't framebuffer 0.
+func TestFramebufferBindingQueries(t *testing.T) {
+	offscreen(t, true, 16, 16)
+	r, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Release()
+	get := glGetIntegerv
+	defer func() { glGetIntegerv = get }()
+	var outer int32
+	get(glFramebufferBinding, &outer)
+	queries := 0
+	glGetIntegerv = func(name uint32, data *int32) {
+		if name == glFramebufferBinding {
+			queries++
+		}
+		get(name, data)
+	}
+	rect := scene.Rect{W: 16, H: 16}
+	s := &scene.Scene{Width: 16, Height: 16, Ops: []scene.Op{{Kind: scene.OpFill, Rect: rect, Color: scene.Color{A: 255}}}}
+	draw := func(name string, maxQueries int) {
+		t.Helper()
+		queries = 0
+		if err := r.Render(s); err != nil {
+			t.Fatal(err)
+		}
+		var fb int32
+		get(glFramebufferBinding, &fb)
+		if fb != outer || queries > maxQueries {
+			t.Errorf("%s: framebuffer %d after %d queries, want %d after at most %d", name, fb, queries, outer, maxQueries)
+		}
+	}
+	draw("fill", 0)
+	s.Canvases = []*scene.Image{scene.NewCanvas(4, 4), scene.NewCanvas(8, 8)}
+	draw("canvases", 1)
+	s.Canvases = nil
+	s.Effects = []scene.EffectOp{{Effect: gputest.LensEffect, Blur: 2}}
+	s.Ops = append(s.Ops, scene.Op{Kind: scene.OpEffect, Rect: rect})
+	draw("new backdrop", 1)
+	draw("reused backdrop", 1)
+}
+
 func TestDrawsAsTheCPURenderer(t *testing.T) {
 	for _, api := range apis {
 		t.Run(api.name, func(t *testing.T) {

@@ -759,14 +759,8 @@ func (r *Renderer) Render(s *scene.Scene) error {
 	if err := r.draw(s); err != nil {
 		return err
 	}
-	// On WebGL 2 (js/wasm), gl.getError forces a synchronous GPU-process IPC
-	// round-trip and drains the command buffer at the end of every frame,
-	// serializing CPU and GPU work. Skip the per-frame poll in browsers while
-	// keeping setup/readback checks intact.
-	if runtime.GOOS != "js" {
-		if e := glGetError(); e != glNoError {
-			return fmt.Errorf("gl: drawing failed (error %#x)", e)
-		}
+	if e := glGetError(); e != glNoError {
+		return fmt.Errorf("gl: drawing failed (error %#x)", e)
 	}
 	return nil
 }
@@ -814,11 +808,7 @@ func (r *Renderer) drawFrame(s *scene.Scene) error {
 		r.redrew = redrewNothing
 		return nil
 	}
-	built, err := r.buildScene(s, &r.b)
-	if err != nil {
-		r.held = false
-		return err
-	}
+	built := r.buildScene(s, &r.b)
 	damage = r.pipelines.Damage(&r.b, r.batchKey, &r.diff, damage, known)
 	var part *gpu.Part
 	r.redrew = redrewWhole
@@ -1145,8 +1135,18 @@ func (r *Renderer) batchKey(i int) uint64 {
 // framebuffer bound as it was.
 func (r *Renderer) drawCanvases(s *scene.Scene) (err error) {
 	var outer int32
-	glGetIntegerv(glFramebufferBinding, &outer)
-	defer glBindFramebuffer(glFramebuffer, uint32(outer))
+	saved := false
+	save := func() {
+		if !saved {
+			glGetIntegerv(glFramebufferBinding, &outer)
+			saved = true
+		}
+	}
+	defer func() {
+		if saved {
+			glBindFramebuffer(glFramebuffer, uint32(outer))
+		}
+	}()
 	if runtime.GOOS == "js" && len(r.canvases) != 0 {
 		// An incoming layer may occur before a still visible one. Reserve
 		// the whole frame before letting a new canvas reuse any target.
@@ -1159,6 +1159,7 @@ func (r *Renderer) drawCanvases(s *scene.Scene) (err error) {
 			order = append(order, c)
 		})
 		for _, c := range order {
+			save()
 			if err := r.drawCanvas(c); err != nil {
 				return err
 			}
@@ -1166,6 +1167,7 @@ func (r *Renderer) drawCanvases(s *scene.Scene) (err error) {
 		return nil
 	}
 	s.EachCanvas(func(c *scene.Image) {
+		save()
 		if err == nil {
 			err = r.drawCanvas(c)
 		}
@@ -1232,9 +1234,7 @@ func (r *Renderer) drawCanvas(c *scene.Image) error {
 		}
 		glBindFramebuffer(glFramebuffer, t.fb)
 		glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, t.tex, 0)
-		// WebGL 2.0 guarantees RGBA8 texture attachments are color-renderable;
-		// checkFramebufferStatus is a synchronous GPU IPC flush in browsers.
-		if runtime.GOOS != "js" && glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
+		if glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
 			return fmt.Errorf("gl: cannot draw into a %d×%d canvas", c.W, c.H)
 		}
 	}
@@ -1290,16 +1290,12 @@ func (r *Renderer) deleteCanvas(t *canvasTexture) {
 
 // drawScene draws s into the framebuffer bound, with b.
 func (r *Renderer) drawScene(s *scene.Scene, b *gpu.Builder) error {
-	built, err := r.buildScene(s, b)
-	if err != nil {
-		return err
-	}
-	return r.drawBuilt(built, b, nil)
+	return r.drawBuilt(r.buildScene(s, b), b, nil)
 }
 
 // buildScene builds the instances of s with b, with the textures they
 // read, and returns the scene built.
-func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, error) {
+func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) *scene.Scene {
 	if b == &r.b {
 		// The frames' builder replays what did not change since the last
 		// frame, as the Differ finds it (gpu.Builder.Differ).
@@ -1323,20 +1319,21 @@ func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, err
 			}
 		}
 	}
-	if err := r.fitBackdrop(b); err != nil {
-		return nil, err
-	}
-	return s, nil
+	return s
 }
 
 // drawBuilt draws s, built with b (buildScene), into the framebuffer
 // bound, whole or, unless part is nil, only within its rectangles, keeping
 // what the framebuffer holds elsewhere.
 func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) error {
-	// The framebuffer drawn into, GTK's, which the passes computing
-	// backdrops leave for their own.
+	// Only the passes computing backdrops leave the bound framebuffer.
 	var fb int32
-	glGetIntegerv(glFramebufferBinding, &fb)
+	if len(b.Backdrops) != 0 {
+		glGetIntegerv(glFramebufferBinding, &fb)
+		if err := r.fitBackdrop(b, uint32(fb)); err != nil {
+			return err
+		}
+	}
 
 	glViewport(0, 0, int32(s.Width), int32(s.Height))
 	glDisable(glScissorTest)
@@ -1520,7 +1517,7 @@ func (t *target) fit(w, h int) error {
 	}
 	glBindFramebuffer(glFramebuffer, t.fb)
 	glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, t.tex, 0)
-	if runtime.GOOS != "js" && glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
+	if glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
 		return fmt.Errorf("gl: cannot draw into a %d×%d texture", w, h)
 	}
 	t.w, t.h = w, h
@@ -1690,7 +1687,7 @@ func (r *Renderer) pass(i, w, h int) {
 
 // fitBackdrop makes the textures of backdrops as large as the scene built
 // needs, and the texture the area read is copied to.
-func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
+func (r *Renderer) fitBackdrop(b *gpu.Builder, fb uint32) error {
 	w, h := b.BackdropSize()
 	aw, ah := 0, 0
 	for _, bk := range b.Backdrops {
@@ -1709,6 +1706,7 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 		return nil
 	}
 	w, h = min(max(w+w/4, r.backdrop[0].w), r.maxSize), min(max(h+h/4, r.backdrop[0].h), r.maxSize)
+	defer glBindFramebuffer(glFramebuffer, fb)
 	for i := range r.backdrop {
 		t := &r.backdrop[i]
 		if t.tex != 0 {
@@ -1718,13 +1716,9 @@ func (r *Renderer) fitBackdrop(b *gpu.Builder) error {
 		if r.backdropFB[i] == 0 {
 			glGenFramebuffers(1, &r.backdropFB[i])
 		}
-		var fb int32
-		glGetIntegerv(glFramebufferBinding, &fb)
 		glBindFramebuffer(glFramebuffer, r.backdropFB[i])
 		glFramebufferTexture2D(glFramebuffer, glColorAttachment0, glTexture2D, t.tex, 0)
-		done := runtime.GOOS == "js" || glCheckFramebufferState(glFramebuffer) == glFramebufferDone
-		glBindFramebuffer(glFramebuffer, uint32(fb))
-		if !done {
+		if glCheckFramebufferState(glFramebuffer) != glFramebufferDone {
 			return fmt.Errorf("gl: cannot draw into a %d×%d backdrop texture", w, h)
 		}
 	}
