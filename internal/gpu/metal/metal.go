@@ -107,7 +107,6 @@ const (
 	blendOneMinusSrc1Color = 16
 	blendOneMinusSrc1A     = 18
 	filterLinear           = 1
-	statusCompleted        = 4
 	statusError            = 5
 	// commandBufferErrorTimeout is MTLCommandBufferErrorTimeout, the code
 	// of a frame the watchdog killed because the GPU never finished it.
@@ -499,10 +498,6 @@ type Renderer struct {
 	// atlases are the atlases of the frame being drawn, which mask and
 	// color hold: a canvas's scene may draw from its own (scene.Scene.Own).
 	atlases [2]*scene.Atlas
-	// One spare per atlas, only when a write overlaps an earlier read.
-	// The command buffers own the resources recorded in readers.
-	spares  [2]texture
-	readers [ringSize][2]id
 	// blurred are the textures of the images the frame draws blurred
 	// (gpu.Builder.BlurredImage), the first used of them, and blurTmp the
 	// textures their passes go through; stopsTex is the texture of the
@@ -1098,65 +1093,12 @@ func (r *Renderer) newTexture(w, h int, format, usage uint, pix []byte, stride i
 	return tex
 }
 
-// atlasBusy reports whether a command buffer still reads tex. Unchanged
-// frames share a texture, so follow the texture, not just the frame slot.
-func (r *Renderer) atlasBusy(tex id) bool {
-	for i, cb := range r.inflight {
-		if cb != 0 && (r.readers[i][0] == tex || r.readers[i][1] == tex) {
-			switch int(send(cb, "status")) {
-			case statusCompleted:
-			case statusError:
-				r.waitSlot(i) // preserve the error and timeout for device recovery
-			default:
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (t *texture) holdsAtlas(a *scene.Atlas) bool {
-	return t.tex != 0 && t.gen == a.Generation() && t.w == a.W && t.h == a.H
-}
-
-// frameAtlas keeps the preceding frame's glyphs intact until it finishes.
-func (r *Renderer) frameAtlas(i int, t *texture, a *scene.Atlas, format uint) error {
-	spare := &r.spares[i]
-	r.atlases[i] = a
-	if a == nil {
-		release(&t.tex)
-	}
-	if a == nil || !t.holdsAtlas(a) {
-		release(&spare.tex)
-	} else if t.ver != a.Version() && r.atlasBusy(t.tex) {
-		return r.updateBusyAtlas(t, spare, a, format)
-	}
-	return r.syncAtlas(t, a, format)
-}
-
-// updateBusyAtlas catches up the spare from its own version in the atlas
-// log. If a second copy is too large or fails to allocate, wait and use
-// the original. In particular, do not drop the only copy on allocation failure.
-func (r *Renderer) updateBusyAtlas(t, spare *texture, a *scene.Atlas, format uint) error {
-	if len(a.Pix) <= 4<<20 && (spare.tex == 0 || !r.atlasBusy(spare.tex)) {
-		if err := r.syncAtlas(spare, a, format); err == nil {
-			*t, *spare = *spare, *t
-			return nil
-		}
-	}
-	r.waitLast()
-	return r.syncAtlas(t, a, format)
-}
-
-// syncAtlas uploads to a new texture or one the GPU no longer reads.
+// syncAtlas uploads what changed in an atlas since the texture had it.
 func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint) error {
-	if r.err != nil {
-		return r.err
-	}
 	if a == nil {
 		return nil
 	}
-	if !t.holdsAtlas(a) {
+	if t.tex == 0 || t.gen != a.Generation() || t.w != a.W || t.h != a.H {
 		release(&t.tex)
 		if t.tex = r.newTexture(a.W, a.H, format, usageShaderRead, a.Pix, a.W*a.BPP); t.tex == 0 {
 			return errors.New("metal: cannot create an atlas texture")
@@ -1167,6 +1109,9 @@ func (r *Renderer) syncAtlas(t *texture, a *scene.Atlas, format uint) error {
 	rects, full := a.Changes(t.gen, t.ver)
 	if full {
 		rects = []image.Rectangle{image.Rect(0, 0, a.W, a.H)}
+	}
+	if len(rects) > 0 {
+		r.waitLast() // frames in flight read this texture
 	}
 	for _, rc := range rects {
 		src := a.Pix[(rc.Min.Y*a.W+rc.Min.X)*a.BPP:]
@@ -1266,8 +1211,8 @@ func (r *Renderer) gpuTexture(img *scene.Image) uintptr {
 
 // ringSize bounds frames in flight. Each slot owns the main target's and
 // every canvas's instance buffer, so CPU encoding can overlap GPU drawing.
-// A slot is reused only after its previous frame completes. Texture updates
-// wait before overwriting pixels in use. Two slots bound the extra queueing
+// A slot is reused only after its previous frame completes; in-place atlas
+// and image updates wait for all slots. Two slots bound the extra queueing
 // when the GPU is slower than the display. Native presentation can still
 // wait for a drawable, independently of these buffers.
 const ringSize = 2
@@ -1288,7 +1233,6 @@ func (r *Renderer) waitSlot(slot int) {
 		r.timeout = e != 0 && int(send(e, "code")) == commandBufferErrorTimeout
 	}
 	release(&r.inflight[slot])
-	r.readers[slot] = [2]id{}
 	r.releaseHeld(slot)
 }
 
@@ -1306,7 +1250,6 @@ func (r *Renderer) waitLast() {
 // encode used, and moves on to the next.
 func (r *Renderer) track(cb id) {
 	r.inflight[r.inUse] = send(cb, "retain")
-	r.readers[r.inUse] = [2]id{r.mask.tex, r.color.tex}
 	r.slot = (r.inUse + 1) % ringSize
 }
 
@@ -1337,12 +1280,13 @@ func (r *Renderer) prepare(s *scene.Scene) (cb id, built *scene.Scene, err error
 		return 0, nil, r.err
 	}
 	r.frame++
-	if err := r.frameAtlas(0, &r.mask, s.MaskAtlas, pixelFormatR8Unorm); err != nil {
+	if err := r.syncAtlas(&r.mask, s.MaskAtlas, pixelFormatR8Unorm); err != nil {
 		return 0, nil, err
 	}
-	if err := r.frameAtlas(1, &r.color, s.ColorAtlas, pixelFormatRGBA8Unorm); err != nil {
+	if err := r.syncAtlas(&r.color, s.ColorAtlas, pixelFormatRGBA8Unorm); err != nil {
 		return 0, nil, err
 	}
+	r.atlases = [2]*scene.Atlas{s.MaskAtlas, s.ColorAtlas}
 	r.pipes.fallbacks = 0
 	r.used = 0
 	cb = newCommandBuffer(r.queue)
@@ -2254,10 +2198,6 @@ func (r *Renderer) fit(w, h int, scale float64) (changed bool) {
 func (r *Renderer) releaseTextures() {
 	release(&r.mask.tex)
 	release(&r.color.tex)
-	for i := range r.spares {
-		release(&r.spares[i].tex)
-		r.atlases[i] = nil
-	}
 	for key, t := range r.images {
 		r.dropTexture(t)
 		delete(r.images, key)
