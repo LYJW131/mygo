@@ -29,6 +29,7 @@ func (px *pixels) Begin(op *scene.EffectOp, rect scene.Rect, radii [4]float32) {
 		bezel: p[0][0], refraction: p[0][1], rim: p[0][2], rimWidth: p[0][3],
 		tint: p[1],
 		low:  p[2][0], high: p[2][1], curve: p[2][2], saturation: p[2][3],
+		fresnelRim: p[3][2],
 	}
 	px.lx, px.ly = p[3][0], p[3][1]
 	px.rect, px.radii = rect, radii
@@ -77,9 +78,25 @@ func (px *pixels) Color(x, y float32, b *scene.BackdropImage) [4]float32 {
 	if m.rim > 0 && t < 3*m.rimWidth {
 		q := t / m.rimWidth
 		a := m.rim * float32(math.Exp(float64(-q*q)))
-		l := abs(nx*px.lx + ny*px.ly)
-		for i := range c {
-			c[i] += (l - c[i]) * a
+		spec := abs(nx*px.lx + ny*px.ly)
+		if m.fresnelRim > 0.5 {
+			hi := pow(spec, 1.4)
+			if m.low >= 0.30 {
+				lift := a * (0.42 + 0.58*hi)
+				edge := float32(math.Exp(float64(-q*q*1.8))) * (0.06 + 0.10*(1-hi))
+				for i := range c {
+					c[i] = (c[i] + (1-c[i])*lift) * (1 - edge)
+				}
+			} else {
+				lift := a * (0.30 + 0.70*hi)
+				for i := range c {
+					c[i] += (1 - c[i]) * lift
+				}
+			}
+		} else {
+			for i := range c {
+				c[i] += (spec - c[i]) * a
+			}
 		}
 	}
 	n := glassDither(x, y, b)

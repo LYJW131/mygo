@@ -79,18 +79,20 @@ type material struct {
 	low, high, curve, saturation float32
 	tint, wideTint               [4]float32
 	rim, rimWidth, light         float32
+	fresnelRim                   float32
 }
 
 // params returns the effect's parameters, as its shaders read them: p0
 // the bezel, the refraction, the rim and its width; p1 the tint; p2 the
-// low, high, curve and saturation; p3 the direction of the light; p4 the
-// wide tint, which only the Metal shader reads.
+// low, high, curve and saturation; p3 the direction of the light and
+// Fresnel rim mode flag (z > 0.5); p4 the wide tint, which only the
+// Metal shader reads.
 func (m *material) params() [5][4]float32 {
 	return [5][4]float32{
 		{m.bezel, m.refraction, m.rim, m.rimWidth},
 		m.tint,
 		{m.low, m.high, m.curve, m.saturation},
-		{float32(math.Cos(float64(m.light))), float32(math.Sin(float64(m.light)))},
+		{float32(math.Cos(float64(m.light))), float32(math.Sin(float64(m.light))), m.fresnelRim, 0},
 		m.wideTint,
 	}
 }

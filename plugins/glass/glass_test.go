@@ -351,6 +351,41 @@ func TestClarityClear(t *testing.T) {
 	}
 }
 
+func TestDiagonalRimLightSideNoDarkLineAndMinBlur(t *testing.T) {
+	// Light pane over a bright warm backdrop: DiagonalRim must never pull the
+	// vertical left/right rim down into a dark grey/black line.
+	view := func() {
+		ui.Box().Style(filled(style.RGB(238, 224, 215))).Children(func() {
+			ui.Box().Style(
+				style.Position(style.Absolute), style.Left(30), style.Top(20),
+				style.Width(180), style.Height(120), style.Radius(12),
+			).Material(Glass{
+				Clarity:     0.35,
+				MinBlur:     4.5,
+				DiagonalRim: true,
+			})
+		})
+	}
+	tt := ui.NewTester(view, 240, 160)
+	tt.SetScale(2)
+	img := tt.Image()
+	// Sample right along the inner right edge (x = 210*2 - 2 = 418, y = 80*2 = 160).
+	edge := pixelAt(img, 418, 160)
+	interior := pixelAt(img, 360, 160)
+	if edge[0] < interior[0]-42 {
+		t.Errorf("DiagonalRim light vertical rim too dark: edge=%v interior=%v", edge, interior)
+	}
+	// Dark mode diagonal rim must brighten corners and edges over dark ground.
+	tt.SetDark(true)
+	tt.Frame()
+	darkImg := tt.Image()
+	darkEdge := pixelAt(darkImg, 418, 160)
+	darkInterior := pixelAt(darkImg, 360, 160)
+	if darkEdge[0] <= darkInterior[0] {
+		t.Errorf("DiagonalRim dark edge not brighter than interior: edge=%v interior=%v", darkEdge, darkInterior)
+	}
+}
+
 // filled is a box filling its parent with c.
 func filled(c style.Color) style.Attr {
 	return style.Of(style.Width(style.Fill), style.Height(style.Fill), style.Background(c))

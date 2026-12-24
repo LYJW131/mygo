@@ -60,8 +60,19 @@ float4 effect(float2 p, Effect e) {
 	if (e.p0.z > 0 && t < 3 * rimWidth) {
 		float r = t / rimWidth;
 		float a = e.p0.z * exp(-r * r);
-		float l = abs(n.x * e.p3.x + n.y * e.p3.y);
-		c += (l - c) * a;
+		float spec = abs(n.x * e.p3.x + n.y * e.p3.y);
+		if (e.p3.z > 0.5) {
+			float hi = pow(spec, 1.4);
+			if (e.p2.x >= 0.30) {
+				c += (1.0 - c) * (a * (0.42 + 0.58 * hi));
+				float edge = exp(-r * r * 1.8) * (0.06 + 0.10 * (1.0 - hi));
+				c *= (1.0 - edge);
+			} else {
+				c += (1.0 - c) * (a * (0.30 + 0.70 * hi));
+			}
+		} else {
+			c += (spec - c) * a;
+		}
 	}
 	c = saturate(c + glassDither(p, e));
 	return float4(c, 1);

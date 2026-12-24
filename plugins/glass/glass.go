@@ -52,6 +52,14 @@ type Glass struct {
 	// 200. On Clear glass, which barely tones already, it only lights the
 	// rim and curves the bezel.
 	Clarity float32
+	// MinBlur sets a lower bound on the backdrop blur radius in DIPs for
+	// Regular glass so small buttons, pills, and thin cards keep visible
+	// frosted glass refraction instead of turning nearly transparent.
+	MinBlur float32
+	// DiagonalRim switches the specular rim to a 45-degree Apple Liquid
+	// Glass Fresnel highlight scaled to DIPs so light panes stay crisp
+	// without harsh dark side edges and dark panes read clearly at HiDPI.
+	DiagonalRim bool
 	// hover follows the pointer over an interactive glass, from 0 to 1.
 	hover float32
 }
@@ -185,6 +193,12 @@ func (g Glass) String() string {
 	if g.Clarity > 0 {
 		s += fmt.Sprintf(" clarity(%g)", g.Clarity)
 	}
+	if g.MinBlur > 0 {
+		s += fmt.Sprintf(" minblur(%g)", g.MinBlur)
+	}
+	if g.DiagonalRim {
+		s += " diagonal"
+	}
 	return s
 }
 
@@ -214,10 +228,26 @@ func paint(p *ui.Painter, box ui.Rect, radii [4]float32, g Glass) {
 		paintOpaque(p, box, radii, g)
 		return
 	}
-	mat := paneMaterial(min(box.W, box.H), p.Scale(), g.Clarity, g.Style == Clear, p.Theme().Dark)
+	s := p.Scale()
+	dark := p.Theme().Dark
+	mat := paneMaterial(min(box.W, box.H), s, g.Clarity, g.Style == Clear, dark)
+	if g.MinBlur > 0 && g.Style != Clear {
+		mat.blur = max(mat.blur, g.MinBlur*s)
+	}
+	if g.DiagonalRim {
+		mat.light = math.Pi / 4
+		mat.fresnelRim = 1
+		mat.rimWidth = max(mat.rimWidth, 1.35*s)
+		mat.rim = min(mat.rim+0.24, 0.85)
+		mat.refraction = 1.9 * mat.bezel
+		if g.Style != Clear && dark {
+			mat.low = min(mat.low+0.05, 0.28)
+			mat.high = min(mat.high+0.08, 0.92)
+		}
+	}
 	if p.Preferences().HighContrast {
 		mat.rim = min(mat.rim+0.15, 1)
-		mat.rimWidth = max(mat.rimWidth, 1.5)
+		mat.rimWidth = max(mat.rimWidth, 1.5*s)
 	}
 	if g.hover > 0 {
 		// As the pointer enters an interactive glass, its rim lights and

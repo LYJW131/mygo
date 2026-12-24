@@ -68,8 +68,19 @@ float4 effect(float2 p, Effect e, texture2d<float> backdrop) {
 	if (e.p0.z > 0.0f && t < 3.0f * rimWidth) {
 		float r = t / rimWidth;
 		float a = e.p0.z * exp(-r * r);
-		float l = abs(n.x * e.p3.x + n.y * e.p3.y);
-		c += (l - c) * a;
+		float spec = abs(n.x * e.p3.x + n.y * e.p3.y);
+		if (e.p3.z > 0.5f) {
+			float hi = pow(spec, 1.4f);
+			if (e.p2.x >= 0.30f) {
+				c += (float3(1.0f) - c) * (a * (0.42f + 0.58f * hi));
+				float edge = exp(-r * r * 1.8f) * (0.06f + 0.10f * (1.0f - hi));
+				c *= (1.0f - edge);
+			} else {
+				c += (float3(1.0f) - c) * (a * (0.30f + 0.70f * hi));
+			}
+		} else {
+			c += (spec - c) * a;
+		}
 	}
 	if (!e.wide) {
 		c = clamp(c + float3(glassDither(p, e)), 0.0f, 1.0f);
