@@ -1315,6 +1315,7 @@ func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) (*scene.Scene, err
 	if r.built.image == nil {
 		r.built.image, r.built.chroma, r.built.blurred = r.imageView, r.chromaView, r.blurImage
 	}
+	b.SplitCorners()
 	b.BlurredImage, b.Chroma = r.built.blurred, r.built.chroma
 	s = b.Build(s, r.built.image)
 	b.BlurredImage, b.Chroma = nil, nil
@@ -1487,6 +1488,9 @@ func (r *Renderer) pipeline(bt *gpu.Batch) (vs, ps, blend uintptr) {
 	}
 	if bt.Effect != nil {
 		return vs, r.effectShader(bt.Effect), blend
+	}
+	if bt.Continuous {
+		return vs, ps, blend
 	}
 	cl := bt.Classes()
 	if cl&(1<<gpu.ClassGeneral) != 0 || cl >= 1<<gpu.NumClasses {

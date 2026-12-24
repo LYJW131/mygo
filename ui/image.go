@@ -767,7 +767,7 @@ func (p *Painter) image(img *scene.Image, box, dst Rect, iw, ih float32, pixelat
 	src := scene.Rect{X: (shown.X - d.X) * sx, Y: (shown.Y - d.Y) * sy, W: shown.W * sx, H: shown.H * sy}
 	op := scene.Op{Kind: scene.OpImage, Rect: shown, Image: img, Src: src, Pixelated: pixelated, Grayscale: p.imageGray}
 	if p.imageRadii != [4]float32{} {
-		op.Radii, op.Continuous = p.pixelRadii(p.imageRadii), continuousCorners
+		op.Radii, op.Continuous = p.pixelRadii(p.imageRadii), continuousCorners()
 	}
 	p.add(op)
 }

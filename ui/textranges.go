@@ -515,7 +515,7 @@ func (rp *rangePaint) box(p *Painter, line *text.Line, x, y float32, k, i, j int
 		radii[1], radii[2], sides[1] = 0, 0, 0
 	}
 	bg, bc := p.e.theme.Resolve(s.Background), p.e.theme.Resolve(s.BorderColor)
-	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: radii, Continuous: continuousCorners, Color: sceneColor(bg)}
+	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: radii, Continuous: continuousCorners(), Color: sceneColor(bg)}
 	if w := p.borders(sides); scene.HasBorder(w) {
 		op.Border, op.BorderColor = w, sceneColor(bc)
 	} else {

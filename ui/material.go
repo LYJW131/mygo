@@ -360,7 +360,7 @@ func (p *Painter) Effect(fx *scene.Effect, r Rect, radii [4]float32, blur float3
 	enableEffects() // the copy of effects into frames reusing them
 	s := p.scale
 	p.add(scene.Op{Kind: scene.OpEffect, Rect: p.snap(r), Radii: [4]float32{radii[0] * s, radii[1] * s, radii[2] * s, radii[3] * s},
-		Continuous: continuousCorners, Start: int32(len(p.s.Effects))})
+		Continuous: continuousCorners(), Start: int32(len(p.s.Effects))})
 	p.s.Effects = append(p.s.Effects, scene.EffectOp{Effect: fx, Blur: blur, Params: params})
 }
 

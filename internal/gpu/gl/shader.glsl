@@ -166,6 +166,13 @@ float sdRoundRect(vec2 p, vec4 rect, vec4 radii) {
 
 float coverage(float d) { return clamp(0.5 - d, 0.0, 1.0); }
 
+// areaCoverage returns the area of the pixel at p inside the rectangle,
+// near square corners: exact for lines thinner than a pixel too.
+float areaCoverage(vec2 p, vec4 rect) {
+	vec2 c = clamp(min(rect.xy + rect.zw, p + 0.5) - max(rect.xy, p - 0.5), 0.0, 1.0);
+	return c.x * c.y;
+}
+
 // rectCoverage returns how much of the pixel at p a rounded rectangle
 // covers: by the distance to its edge near rounded corners, and exactly,
 // the area of the pixel inside it, near square ones.
@@ -175,8 +182,7 @@ float rectCoverage(vec2 p, vec4 rect, vec4 radii) {
 	if (r > 0.0) {
 		return coverage(sdRoundRect(p, rect, radii));
 	}
-	vec2 c = clamp(min(rect.xy + rect.zw, p + 0.5) - max(rect.xy, p - 0.5), 0.0, 1.0);
-	return c.x * c.y;
+	return areaCoverage(p, rect);
 }
 
 vec4 premul(vec4 c) { return vec4(c.rgb * c.a, c.a); }
@@ -220,11 +226,118 @@ uniform int uSampleSide;
 const int uSampleSide = 4;
 #endif
 
+// Continuous corners are Core Animation's, as internal/raster/corner.go
+// explains: a corner of radius r whose curve leaves the edges e from it,
+// blended toward a quarter circle by cx along its horizontal edge and cy
+// along its vertical one, its curve's box ending at eff as clamped.
+const float contExtent = 1.528665;
+
+struct ContCorner {
+	float r, e, eff, cx, cy;
+};
+
+ContCorner contCorner(float r, float rh, float rv, float w, float h) {
+	ContCorner c;
+	c.r = r;
+	c.e = contExtent * r;
+	c.cx = clamp((contExtent - w / max(r + rh, 1e-6)) / (contExtent - 1.0), 0.0, 1.0);
+	c.cy = clamp((contExtent - h / max(r + rv, 1e-6)) / (contExtent - 1.0), 0.0, 1.0);
+	c.eff = c.e + (r - c.e) * max(c.cx, c.cy);
+	return c;
+}
+
+float contDist(ContCorner c, float u, float v) {
+	vec2 a = max(vec2(0.0), 1.0 - vec2(u, v) / c.e);
+	float l = length(a);
+	float hi = max(a.x, a.y);
+	float rho = hi > 0.0 ? min(min(a.x, a.y) / hi, 1.0) : 0.0;
+	float p = (((-0.926054 * rho + 3.15601) * rho - 3.64122) * rho + 1.26803) * rho + 0.268531;
+	float f1 = l + 1.0 - 1.0 / (1.0 - rho * rho * min(l, 1.0) * p);
+	float f2 = length(max(vec2(0.0), a * contExtent - (contExtent - 1.0))) * 0.654166 + 0.345834;
+	float s = a.y > a.x ? 1.0 : -1.0;
+	float w = clamp(0.5 - s + s * rho, 0.0, 1.0);
+	float fx = f1 + (f2 - f1) * c.cx, fy = f1 + (f2 - f1) * c.cy;
+	return min(max(c.eff - u, c.eff - v), 0.0) + c.e * (fx + (fy - fx) * w - 1.0);
+}
+
+float contInset(ContCorner c, float v) {
+	if (v >= c.e || c.r <= 0.0) {
+		return 0.0;
+	}
+	float lo = v < c.r ? c.r - sqrt(v * (2.0 * c.r - v)) : 0.0;
+	float hi = c.e - sqrt(v * (2.0 * c.e - v));
+	float dlo = contDist(c, lo, v), dhi = contDist(c, hi, v);
+	if (dlo <= 0.0) {
+		return lo;
+	}
+	if (dhi >= 0.0) {
+		return hi;
+	}
+	int side = 0;
+	for (int n = 0; n < 5; n++) {
+		float m = (lo * dhi - hi * dlo) / (dhi - dlo);
+		float dm = contDist(c, m, v);
+		if (dm > 0.0) {
+			lo = m;
+			dlo = dm;
+			if (side == 1) {
+				dhi *= 0.5;
+			}
+			side = 1;
+		} else {
+			hi = m;
+			dhi = dm;
+			if (side == -1) {
+				dlo *= 0.5;
+			}
+			side = -1;
+		}
+	}
+	return (lo * dhi - hi * dlo) / (dhi - dlo);
+}
+
+float contValue(vec2 p, vec4 rect, ContCorner c[4], out bool curved) {
+	vec4 d = vec4(p - rect.xy, rect.xy + rect.zw - p); // left, top, right, bottom
+	vec4 u = d.xzzx, v = d.yyww;
+	float value = max(max(-d.x, -d.y), max(-d.z, -d.w));
+	curved = false;
+	for (int i = 0; i < 4; i++) {
+		if (c[i].r > 0.0 && u[i] < c[i].e && v[i] < c[i].e) {
+			value = max(value, contDist(c[i], u[i], v[i]));
+			curved = true;
+		}
+	}
+	return value;
+}
+
 // Affine and projective transforms sample the same device-space grid.
 // Projective samples each map back through the inverse transform.
 float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
-	if (affine < 0.5)
+	bool transformed = affine >= 0.5;
+	bool continuous = any(lessThan(radii, vec4(0.0)));
+	if (!transformed && !continuous)
 		return rectCoverage(p, rect, radii);
+	ContCorner c[4];
+	if (continuous) {
+		vec4 r = transformed ? abs(radii) : -radii;
+		c[0] = contCorner(r.x, r.y, r.w, rect.z, rect.w);
+		c[1] = contCorner(r.y, r.x, r.z, rect.z, rect.w);
+		c[2] = contCorner(r.z, r.w, r.y, rect.z, rect.w);
+		c[3] = contCorner(r.w, r.z, r.x, rect.z, rect.w);
+	}
+	if (!transformed) {
+		bool curved = false;
+		float d = contValue(p, rect, c, curved);
+		if (!curved)
+			return areaCoverage(p, rect);
+		if (abs(d) > 2.0)
+			return d < 0.0 ? 1.0 : 0.0;
+		const float h = 1.0 / 16.0;
+		bool ignored = false;
+		float dx = contValue(p + vec2(h, 0.0), rect, c, ignored);
+		float dy = contValue(p + vec2(0.0, h), rect, c, ignored);
+		return clamp(0.5 - d * h / max(abs(dx - d) + abs(dy - d), 1e-6), 0.0, 1.0);
+	}
 	vec2 dx = dFdx(p), dy = dFdy(p), a = (dx + dy) * 0.5, b = (dx - dy) * 0.5;
 	if (fr.persp) {
 		p = localOf(fr, fr.s);
@@ -232,7 +345,8 @@ float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
 		b = localOf(fr, fr.s + vec2(0.5, -0.5)) - p;
 	}
 	float reach = max(abs(a.x) + abs(a.y), abs(b.x) + abs(b.y)) * 2.0;
-	float d = sdRoundRect(p, rect, radii);
+	bool ignored = false;
+	float d = continuous ? contValue(p, rect, c, ignored) : sdRoundRect(p, rect, radii);
 	if (d < -reach)
 		return 1.0;
 	if (d > reach)
@@ -242,7 +356,8 @@ float localCoverage(vec2 p, vec4 rect, vec4 radii, float affine, Frame fr) {
 		for (int x = 0; x < uSampleSide; x++) {
 			vec2 offset = vec2((float(x) + 0.5) / 4.0 - 0.5, (float(y) + 0.5) / 4.0 - 0.5);
 			vec2 q = fr.persp ? localOf(fr, fr.s + offset) : p + dx * offset.x + dy * offset.y;
-			n += sdRoundRect(q, rect, radii) <= 0.0 ? 1.0 : 0.0;
+			float sd = continuous ? contValue(q, rect, c, ignored) : sdRoundRect(q, rect, radii);
+			n += sd <= 0.0 ? 1.0 : 0.0;
 		}
 	return n / 16.0;
 }
@@ -253,7 +368,7 @@ float clipCoverage() {
 	Frame fr = frameOf();
 	vec2 world = fr.s;
 	if (cm < 0.5)
-		return rectCoverage(world, vClip, vClipRadii);
+		return localCoverage(world, vClip, vClipRadii, 0.0, fr);
 	if (cm > 1.5)
 		return localCoverage(vPoint.xy, vClip, vec4(0.0), transformedAA(), fr) *
 			   texture(uClipMask, (world - vClipRadii.xy) / vClipRadii.zw).a;
@@ -395,6 +510,44 @@ float boxShadow(vec2 p, vec4 rect, float sigma, float corner) {
 	float v = 0.0;
 	for (int k = 0; k < 4; k++) {
 		v += shadowX(p.x, p.y - y, sigma, corner, h) * gaussian(y, sigma) * dy;
+		y += dy;
+	}
+	return v;
+}
+
+#endif
+
+#ifdef FRAGMENT
+
+float shadowXRadii(float x, float y, float sigma, float corner, vec2 h, bool continuous, ContCorner cc) {
+	float curved;
+	if (continuous) {
+		float v = h.y - abs(y);
+		curved = v < cc.e ? h.x - contInset(cc, v) : h.x;
+	} else {
+		float delta = min(h.y - corner - abs(y), 0.0);
+		curved = h.x - corner + sqrt(max(0.0, corner * corner - delta * delta));
+	}
+	vec2 integral = 0.5 + 0.5 * erf2((x + vec2(-curved, curved)) * (sqrt(0.5) / sigma));
+	return integral.y - integral.x;
+}
+
+float boxShadowRadii(vec2 p, vec4 rect, float sigma, vec4 radii) {
+	vec4 r = abs(radii);
+	float corner = max(max(r.x, r.y), max(r.z, r.w));
+	bool continuous = any(lessThan(radii, vec4(0.0))) && corner > 0.0;
+	ContCorner cc = contCorner(corner, corner, corner, rect.z, rect.w);
+	vec2 h = rect.zw * 0.5;
+	p -= rect.xy + h;
+	float low = p.y - h.y;
+	float high = p.y + h.y;
+	float y0 = clamp(-3.0 * sigma, low, high);
+	float y1 = clamp(3.0 * sigma, low, high);
+	float dy = (y1 - y0) / 4.0;
+	float y = y0 + dy * 0.5;
+	float v = 0.0;
+	for (int k = 0; k < 4; k++) {
+		v += shadowXRadii(p.x, p.y - y, sigma, corner, h, continuous, cc) * gaussian(y, sigma) * dy;
 		y += dy;
 	}
 	return v;
@@ -646,8 +799,7 @@ void main() {
 		float sigma = vParam;
 		float hole = 0.0;
 		if (vWidths.z > 0.0 && vWidths.w > 0.0) {
-			float corner = max(max(vInner.x, vInner.y), max(vInner.z, vInner.w));
-			hole = sigma > 0.0 ? boxShadow(p, vWidths, sigma, corner) : inner;
+			hole = sigma > 0.0 ? boxShadowRadii(p, vWidths, sigma, vInner) : inner;
 		}
 		res = premul(vColor) * (outer * (1.0 - hole));
 		fragColor = res * clip * vOpacity;
@@ -658,9 +810,8 @@ void main() {
 	}
 	if (kind < 1.5) {
 		float sigma = vParam;
-		float corner = max(max(vRadii.x, vRadii.y), max(vRadii.z, vRadii.w));
 		float s =
-			sigma > 0.0 ? boxShadow(p, vRect, sigma, corner) : outer;
+			sigma > 0.0 ? boxShadowRadii(p, vRect, sigma, vRadii) : outer;
 		if (vWidths.z > 0.0 && vWidths.w > 0.0) {
 			s *= 1.0 - inner; // outside the box casting it
 		}

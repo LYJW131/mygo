@@ -45,7 +45,7 @@ func (p *Painter) StrokeDashed(r Rect, c style.Color, radius, width float32) {
 		return
 	}
 	b := p.borderWidth(width)
-	p.add(scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: p.radii(radius), Continuous: continuousCorners,
+	p.add(scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: p.radii(radius), Continuous: continuousCorners(),
 		Border: [4]float32{b, b, b, b}, BorderColor: sceneColor(c), Dashed: true, Wide: p.wide(style.Color{}, style.Color{}, c)})
 }
 

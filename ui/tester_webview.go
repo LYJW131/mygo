@@ -92,7 +92,7 @@ func (t *Tester) drawPages(img *image.RGBA, s *scene.Scene) {
 		}
 		ops = append(ops,
 			scene.Op{Kind: scene.OpPushClip, Rect: px(p.Clip)},
-			scene.Op{Kind: scene.OpImage, Rect: px(p.Frame), Radii: radii, Continuous: continuousCorners,
+			scene.Op{Kind: scene.OpImage, Rect: px(p.Frame), Radii: radii, Continuous: continuousCorners(),
 				Image: page, Src: scene.Rect{W: float32(page.W), H: float32(page.H)}, Opacity: float32(p.Opacity)},
 			scene.Op{Kind: scene.OpPopClip})
 	}

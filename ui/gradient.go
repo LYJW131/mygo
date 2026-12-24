@@ -207,7 +207,7 @@ func (p *Painter) FillConicGradient(r Rect, g ConicGradient, radius float32) {
 
 // fillGradient paints r with g, its corners rounded by radii in pixels.
 func (p *Painter) fillGradient(r Rect, g Gradient, radii [4]float32) {
-	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: radii, Continuous: continuousCorners}
+	op := scene.Op{Kind: scene.OpFill, Rect: p.snap(r), Radii: radii, Continuous: continuousCorners()}
 	c, c2 := g.paintOp(p, &op)
 	op.Wide = p.wide(c, c2, style.Color{})
 	p.add(op)

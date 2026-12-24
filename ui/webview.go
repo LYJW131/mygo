@@ -279,7 +279,7 @@ func (w *webViews) hole(p *Painter, we *webElem, r Rect) {
 		return
 	}
 	// At the painter's opacity, which add gives it.
-	p.add(scene.Op{Kind: scene.OpHole, Rect: p.snap(b), Radii: e.holeRadii(we.id, r, p.scale), Continuous: continuousCorners})
+	p.add(scene.Op{Kind: scene.OpHole, Rect: p.snap(b), Radii: e.holeRadii(we.id, r, p.scale), Continuous: continuousCorners()})
 	// Nothing over the page is opaque (Painter.covered).
 	p.holes = append(p.holes, holeRect(p.s.Ops[len(p.s.Ops)-1], p.scale))
 	we.faded = false
@@ -328,7 +328,7 @@ func (e *engine) holeRadii(id nodeID, r Rect, scale float32) [4]float32 {
 	box := scene.Rect{X: round(r.X * scale), Y: round(r.Y * scale), W: round(r.W * scale), H: round(r.H * scale)}
 	l, t, rr, b := st.edges()
 	in := [4]float32{t * scale, rr * scale, b * scale, l * scale}
-	_, radii := scene.InnerRadii(box, scene.Corners(box, scene.Uniform(st.Radius*scale), continuousCorners), in)
+	_, radii := scene.InnerRadii(box, scene.Corners(box, scene.Uniform(st.Radius*scale), continuousCorners()), in)
 	for i := range radii {
 		radii[i] = abs32(radii[i])
 	}

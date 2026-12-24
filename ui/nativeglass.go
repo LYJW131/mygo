@@ -73,7 +73,7 @@ func (p *Painter) Hole(r Rect, radii [4]float32) {
 	}
 	s := p.scale
 	p.add(scene.Op{Kind: scene.OpHole, Rect: p.snap(r), Radii: [4]float32{radii[0] * s, radii[1] * s, radii[2] * s, radii[3] * s},
-		Continuous: continuousCorners, Opacity: p.opacity})
+		Continuous: continuousCorners(), Opacity: p.opacity})
 }
 
 // glassHost is the side of a window's host that shows the system's glass

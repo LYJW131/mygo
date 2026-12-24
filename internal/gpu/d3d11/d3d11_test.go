@@ -119,6 +119,32 @@ func TestDrawsAsTheCPURenderer(t *testing.T) {
 	}
 }
 
+func TestContinuousDrawsAsTheCPURenderer(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	for _, tc := range []struct {
+		name string
+		s    *scene.Scene
+	}{
+		{"d3d11-continuous-corner-clips", gputest.ContinuousCornerClipScene()},
+		{"d3d11-continuous", gputest.ContinuousScene()},
+	} {
+		r, err := New(hiddenWindow(t, tc.s.Width, tc.s.Height))
+		if err != nil {
+			t.Skip("no Direct3D 11:", err)
+		}
+		for range 2 {
+			if err := r.draw(tc.s); err != nil {
+				r.Release()
+				t.Fatal(err)
+			}
+			pix, stride := r.readBack(t)
+			gputest.Compare(t, tc.name, pix, stride, tc.s)
+		}
+		r.Release()
+	}
+}
+
 // TestBorderedCardDrawsAsTheCPURenderer draws the card of #531 (a large
 // opaque card with a border of 2 pixels at scale 2, and a small button like
 // it) with round corners, as Direct3D draws continuous ones, and requires the

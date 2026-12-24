@@ -1077,7 +1077,7 @@ func (r *Renderer) batchProgram(b *gpu.Builder, bt *gpu.Batch) (prog uint32, uSi
 		p := r.effectProgram(bt.Effect)
 		return p.program, p.uSize, &p.w, &p.h, blendFor(false, bt.Hole, r.dual)
 	}
-	if b.Classes && !b.NoClasses && b.GeneralClasses&(1<<gpu.ClassImage) == 0 &&
+	if !bt.Continuous && b.Classes && !b.NoClasses && b.GeneralClasses&(1<<gpu.ClassImage) == 0 &&
 		bt.Image != 0 && bt.Chroma == 0 && !bt.Hole && !bt.Opaque && bt.Count > 0 {
 		switch classifyImageBatch(b.Instances[bt.Start:bt.Start+bt.Count], bt.Scissor) {
 		case imageBlit:
@@ -1095,7 +1095,7 @@ func (r *Renderer) batchProgram(b *gpu.Builder, bt *gpu.Batch) (prog uint32, uSi
 		}
 	}
 	cl := bt.Classes()
-	if cl&(1<<gpu.ClassGeneral) == 0 && cl < 1<<gpu.NumClasses {
+	if !bt.Continuous && cl&(1<<gpu.ClassGeneral) == 0 && cl < 1<<gpu.NumClasses {
 		if bt.Opaque {
 			if p := r.opaqueProgram(); p.program != 0 {
 				return p.program, p.uSize, &p.w, &p.h, blendNone
@@ -1301,6 +1301,7 @@ func (r *Renderer) buildScene(s *scene.Scene, b *gpu.Builder) *scene.Scene {
 		// frame, as the Differ finds it (gpu.Builder.Differ).
 		b.Differ = &r.diff
 	}
+	b.SplitCorners()
 	b.BlurredImage, b.Chroma = r.blurImage, r.chromaTexture
 	s = b.Build(s, r.imageTexture)
 	b.BlurredImage, b.Chroma = nil, nil

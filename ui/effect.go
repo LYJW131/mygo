@@ -146,7 +146,7 @@ func (p *Painter) ShaderEffect(fx *scene.Effect, r Rect, radius float32, in Shad
 		return
 	}
 	enableEffects()
-	p.add(scene.Op{Kind: scene.OpEffect, Rect: p.snap(r), Radii: p.radii(radius), Continuous: continuousCorners,
+	p.add(scene.Op{Kind: scene.OpEffect, Rect: p.snap(r), Radii: p.radii(radius), Continuous: continuousCorners(),
 		Start: int32(len(p.s.Effects))})
 	p.s.Effects = append(p.s.Effects, in.op(fx))
 }
@@ -195,7 +195,7 @@ func (p *Painter) ShaderInstances(fx *scene.Effect, quads []Rect, data []float32
 		p.s.Words = p.s.Words[:at]
 		return
 	}
-	p.add(scene.Op{Kind: scene.OpEffect, Rect: bounds, Radii: p.radii(radius), Continuous: continuousCorners,
+	p.add(scene.Op{Kind: scene.OpEffect, Rect: bounds, Radii: p.radii(radius), Continuous: continuousCorners(),
 		Start: int32(len(p.s.Effects))})
 	op := in.op(fx)
 	op.Instances, op.InstanceWords = words, int32(n)
@@ -323,13 +323,14 @@ type effectState struct {
 	// was within the layer's first pixel, its scale, its look (its style
 	// but for what the layer takes: its pose and opacity), its focus ring
 	// and the theme.
-	x0, y0 float32
-	scale  float32
-	look   cstyle
-	ring   bool
-	theme  *Theme
-	drawn  bool
-	stale  bool // content changed in a frame that did not draw the layer
+	x0, y0   float32
+	scale    float32
+	look     cstyle
+	ring     bool
+	theme    *Theme
+	drawn    bool
+	stale    bool // content changed in a frame that did not draw the layer
+	fleeting bool // last draw used a transient atlas mask or spilled path that expires next frame
 	// atlases are the generations of the glyph atlases its glyphs are
 	// in: atlases that made room since moved them, or left them out.
 	atlases [2]uint64
@@ -625,7 +626,7 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 	look.Pose, look.Transforms, look.Opacity, look.Blur = style.Transform{}, nil, style.Fraction{}, 0
 	ring := e.focused == id && e.focusVisible
 	atlases := e.glyphPositions()
-	redraw := !st.drawn || st.atlases != atlases || st.bmp.w != w || st.bmp.h != h || st.x0 != fx || st.y0 != fy || st.scale != s ||
+	redraw := !st.drawn || st.fleeting || st.atlases != atlases || st.bmp.w != w || st.bmp.h != h || st.x0 != fx || st.y0 != fy || st.scale != s ||
 		!st.look.equal(&look) || st.ring != ring || st.theme != e.theme
 	if !redraw && !st.freeze {
 		redraw = st.stale || n.dirty&(dirtyPaint|dirtyPaint<<16) != 0
@@ -661,6 +662,7 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 		// The content moved to the layer's corner, untransformed, so that
 		// it paints the pixels it paints in the window, and nothing
 		// beyond its part of the layer.
+		fleeting, spilled := e.text.TransientUses(), e.spilled()
 		sp := &Painter{e: e, s: ls, prev: ls, scale: s, opacity: 1, clip: unbounded, layerOf: id, copying: p.copying, copies: p.copies}
 		content := func() { sp.self(id, x-x0/s, y-y0/s, [3]int32{}, [3]int32{}, false) }
 		if part {
@@ -674,7 +676,8 @@ func (p *Painter) paintLayer(id nodeID, st *effectState, x, y float32) (inLayer 
 			p.flatten(id, st)
 			return false
 		}
-		st.stale = false
+		st.stale = e.text.Full()
+		st.fleeting = e.text.TransientUses() != fleeting || e.spilled() != spilled
 		st.img.Changed()
 		p.s.Canvases = append(p.s.Canvases, st.img)
 		st.x0, st.y0, st.scale, st.look, st.ring, st.theme, st.drawn = fx, fy, s, look, ring, e.theme, true

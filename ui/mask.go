@@ -159,7 +159,7 @@ func (p *Painter) pushMask(id nodeID, r Rect, radius float32, box Rect) {
 		if _, stripes := layers[0].Image.(Stripes); !stripes {
 			op := scene.Op{Kind: scene.OpPushClip, Rect: p.snap(box)}
 			layers[0].Image.paintOp(p, &op)
-			op.Rect, op.Radii, op.Continuous = p.snap(r), p.radii(radius), continuousCorners
+			op.Rect, op.Radii, op.Continuous = p.snap(r), p.radii(radius), continuousCorners()
 			p.add(op)
 			return
 		}
@@ -197,7 +197,7 @@ func (p *Painter) pushMaskLayers(id nodeID, layers []Mask, r Rect, radius float3
 		lb, radii := maskBox(st, box, l.Box)
 		op := scene.Op{Kind: scene.OpFill, Opacity: 1, Rect: scene.Rect{
 			X: (lb.X*savedScale - bp.X) * kx, Y: (lb.Y*savedScale - bp.Y) * ky,
-			W: lb.W * savedScale * kx, H: lb.H * savedScale * ky}, Continuous: continuousCorners}
+			W: lb.W * savedScale * kx, H: lb.H * savedScale * ky}, Continuous: continuousCorners()}
 		for i, rr := range radii {
 			op.Radii[i] = rr * savedScale * kx
 		}
@@ -217,7 +217,7 @@ func (p *Painter) pushMaskLayers(id nodeID, layers []Mask, r Rect, radius float3
 	}
 	// The part of the mask under the clip.
 	src := scene.Rect{X: (rp.X - bp.X) * kx, Y: (rp.Y - bp.Y) * ky, W: rp.W * kx, H: rp.H * ky}
-	p.add(scene.Op{Kind: scene.OpPushClip, Rect: rp, Radii: p.radii(radius), Continuous: continuousCorners, Image: img, Src: src})
+	p.add(scene.Op{Kind: scene.OpPushClip, Rect: rp, Radii: p.radii(radius), Continuous: continuousCorners(), Image: img, Src: src})
 }
 
 // maskBox returns the box b of an element of style st whose border box is
