@@ -147,6 +147,32 @@ func (t *tray) data(flags uint32) notifyIconData {
 	return d
 }
 
+// shellNotifyIcon calls Shell_NotifyIconW. Tests replace it.
+var shellNotifyIcon = func(msg uint32, d *notifyIconData) (bool, error) {
+	r, _, err := procShellNotifyIconW.Call(uintptr(msg), uintptr(unsafe.Pointer(d)))
+	return r != 0, err
+}
+
+// shellNotifyIconGetRect calls Shell_NotifyIconGetRect. Tests replace it.
+var shellNotifyIconGetRect = func(hwnd uintptr, id uint32) (rect, bool) {
+	type identifier struct {
+		Size uint32
+		Wnd  uintptr
+		ID   uint32
+		GUID GUID
+	}
+	ident := identifier{Wnd: hwnd, ID: id}
+	ident.Size = uint32(unsafe.Sizeof(ident))
+	var r rect
+	if !has(procShellNotifyIconGetRect) {
+		return r, false
+	}
+	if hr, _, _ := procShellNotifyIconGetRect.Call(uintptr(unsafe.Pointer(&ident)), uintptr(unsafe.Pointer(&r))); failed(hr) {
+		return r, false
+	}
+	return r, true
+}
+
 // add adds the icon to the notification area, which may refuse it: when
 // explorer is not running yet, as at sign-in, which TaskbarCreated tells
 // once it is, or from a process below medium integrity, whose icons it
@@ -154,13 +180,13 @@ func (t *tray) data(flags uint32) notifyIconData {
 // and the log says so once.
 func (t *tray) add() {
 	d := t.data(0)
-	r, _, err := procShellNotifyIconW.Call(nimAdd, uintptr(unsafe.Pointer(&d)))
-	if r == 0 {
+	ok, err := shellNotifyIcon(nimAdd, &d)
+	if !ok {
 		// A busy explorer may answer too late, failing with ERROR_TIMEOUT
 		// an add it made: an icon it has takes a modification.
-		r, _, _ = procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d)))
+		ok, _ = shellNotifyIcon(nimModify, &d)
 	}
-	t.added = r != 0
+	t.added = ok
 	if !t.added && !t.refused {
 		log.Printf("mygo: the notification area did not take the tray icon %q: %v", t.tip, err)
 	}
@@ -172,7 +198,7 @@ func (t *tray) update() {
 		return // NewTray adds it as it is
 	}
 	d := t.data(0)
-	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d)))
+	shellNotifyIcon(nimModify, &d)
 }
 
 func (t *tray) SetImage(data []byte, template bool) error {
@@ -262,7 +288,7 @@ func (t *tray) SetID(id string) {
 	}
 	if t.added {
 		d := t.data(0)
-		procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+		shellNotifyIcon(nimDelete, &d)
 	}
 	delete(t.b.trays, t.id)
 	t.id = n
@@ -299,23 +325,25 @@ func (t *tray) SetActivatable(bool) {}
 // in Taskbar Settings rather than through ⌘-drag removal.
 func (t *tray) SetRemovable(bool) {}
 
-func (t *tray) Visible() bool { return !t.hidden }
+func (t *tray) Visible() bool { return t.b.trays[t.id] == t && !t.hidden }
 
 func (t *tray) SetVisible(visible bool) {
-	if visible == !t.hidden {
+	if visible == !t.hidden || t.b.trays[t.id] != t {
 		return
 	}
 	t.hidden = !visible
 	if t.hidden {
 		if t.added {
 			d := t.data(0)
-			procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+			shellNotifyIcon(nimDelete, &d)
 			t.added = false
 		}
 	} else if !t.added && !t.temporary {
 		t.add()
 	}
-	t.h.VisibleChanged(visible)
+	if t.h != nil {
+		t.h.VisibleChanged(visible)
+	}
 }
 
 func (t *tray) PopUpMenu(m *platform.Menu) {
@@ -427,23 +455,18 @@ func (t *tray) Bounds() platform.Rect {
 
 // rect returns where the icon is on the screen, in physical pixels.
 func (t *tray) rect() (rect, bool) {
+	if t.hidden || t.b.trays[t.id] != t {
+		return rect{}, false
+	}
 	if !t.added && !t.temporary {
 		t.add() // it is somewhere once added
 	}
-	type identifier struct {
-		Size uint32
-		Wnd  uintptr
-		ID   uint32
-		GUID GUID
+	if !t.added {
+		return rect{}, false
 	}
-	ident := identifier{Wnd: t.b.appHwnd, ID: t.id}
-	ident.Size = uint32(unsafe.Sizeof(ident))
-	var r rect
-	if !has(procShellNotifyIconGetRect) {
-		return r, false
-	}
-	if hr, _, _ := procShellNotifyIconGetRect.Call(uintptr(unsafe.Pointer(&ident)), uintptr(unsafe.Pointer(&r))); failed(hr) {
-		return r, false
+	r, ok := shellNotifyIconGetRect(t.b.appHwnd, t.id)
+	if !ok {
+		return rect{}, false
 	}
 	return r, r.Right > r.Left && r.Bottom > r.Top
 }
@@ -451,7 +474,7 @@ func (t *tray) rect() (rect, bool) {
 func (t *tray) Destroy() {
 	if t.added {
 		d := t.data(0)
-		procShellNotifyIconW.Call(nimDelete, uintptr(unsafe.Pointer(&d)))
+		shellNotifyIcon(nimDelete, &d)
 		t.added = false
 	}
 	if t.icon != 0 && !t.temporary {
@@ -576,7 +599,7 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 			d.InfoFlags |= niifLargeIcon
 		}
 	}
-	if r, _, _ := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d))); r == 0 {
+	if ok, _ := shellNotifyIcon(nimModify, &d); !ok {
 		b.finishNotification(t)
 		return fmt.Errorf("mygo: cannot show the notification")
 	}
@@ -631,7 +654,7 @@ func (b *Backend) finishNotification(t *tray) {
 		return
 	}
 	d := t.data(nifInfo) // an empty balloon hides the current one
-	procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d)))
+	shellNotifyIcon(nimModify, &d)
 	t.destroyBalloonIcon()
 }
 
