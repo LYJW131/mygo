@@ -119,6 +119,43 @@ func TestCodeDiffRevertAccept(t *testing.T) {
 	}
 }
 
+// TestCodeDiffRevertAcceptEmptyTarget checks that reverting or accepting
+// a single hunk into an empty buffer settles in one edit with no trailing
+// newline added.
+func TestCodeDiffRevertAcceptEmptyTarget(t *testing.T) {
+	for _, src := range []string{"a\nb", "a\nb\n", "a\n", "\n", "origo"} {
+		old, nw := NewBuffer(src), NewBuffer("")
+		var d diffModel
+		d.set(old, nw, false, false)
+		d.update()
+		d.revert(0)
+		d.update()
+		if nw.String() != src || len(d.hunks) != 0 {
+			t.Errorf("one revert of %q over empty gave %q with hunks %v", src, nw.String(), d.hunks)
+		}
+
+		old, nw = NewBuffer(""), NewBuffer(src)
+		d = diffModel{}
+		d.set(old, nw, false, false)
+		d.update()
+		d.accept(0)
+		d.update()
+		if old.String() != src || len(d.hunks) != 0 {
+			t.Errorf("one accept of %q over empty gave %q with hunks %v", src, old.String(), d.hunks)
+		}
+	}
+	// A buffer ending with a newline is not empty: keep its preceding lines.
+	old, nw := NewBuffer("a\nb\n"), NewBuffer("a\n")
+	var d diffModel
+	d.set(old, nw, false, false)
+	d.update()
+	d.revert(0)
+	d.update()
+	if nw.String() != "a\nb\n" || len(d.hunks) != 0 {
+		t.Errorf("one revert of %q over %q gave %q with hunks %v", "a\nb\n", "a\n", nw.String(), d.hunks)
+	}
+}
+
 func TestDiffViewer(t *testing.T) {
 	var oldText, newText strings.Builder
 	for i := range 200 {
@@ -1335,6 +1372,123 @@ func TestDiffScrollbarsKeptAndHidden(t *testing.T) {
 	}
 }
 
+// The diff's shared vertical scroll bar shows while the pointer is anywhere
+// over the diff viewer: on the old side, the divider, a collapsed-region
+// separator, or the find bar, and hides once the pointer leaves.
+func TestDiffScrollbarsOnHover(t *testing.T) {
+	column := func(tt *ui.Tester, w, h int) []uint32 {
+		img := tt.Image()
+		s := img.Bounds().Dx() / w
+		var px []uint32
+		for y := range h * s {
+			for x := (w - scrollbarWidth) * s; x < w*s; x++ {
+				c := img.RGBAAt(x, y)
+				px = append(px, uint32(c.R)<<24|uint32(c.G)<<16|uint32(c.B)<<8|uint32(c.A))
+			}
+		}
+		return px
+	}
+
+	var a []string
+	for i := range 200 {
+		a = append(a, "line "+strconv.Itoa(i))
+	}
+	b := append([]string(nil), a...)
+	b[100] = "changed"
+	away := ui.Point{X: -10, Y: -10}
+
+	// Split layout: hovering or scrolling the old (left) side or the divider
+	// keeps the right side's shared vertical scroll bar visible.
+	t.Run("split", func(t *testing.T) {
+		d := &DiffState{Old: NewBuffer(strings.Join(a, "\n")), New: NewBuffer(strings.Join(b, "\n")), Layout: DiffSplit, ExpandUnchanged: true}
+		tt := ui.NewTester(func() { DiffView(d).Style(fillStyle) }, 800, 400)
+		defer tt.Close()
+
+		tt.MoveTo(away)
+		none := column(tt, 800, 400)
+
+		left := ui.Point{X: 150, Y: 200}
+		tt.MoveTo(left)
+		atLeft := column(tt, 800, 400)
+		if slices.Equal(atLeft, none) {
+			t.Error("vertical thumb did not show with pointer over the old side")
+		}
+
+		tt.Scroll(left, 0, 600)
+		if d.ScrollY() <= 0 {
+			t.Fatal("scrolling on the old side did not move ScrollY")
+		}
+		if slices.Equal(column(tt, 800, 400), atLeft) {
+			t.Error("vertical thumb did not move when scrolling from the old side")
+		}
+
+		tt.MoveTo(ui.Point{X: 400, Y: 200})
+		if slices.Equal(column(tt, 800, 400), none) {
+			t.Error("vertical thumb did not show with pointer over the divider")
+		}
+
+		tt.MoveTo(away)
+		if !slices.Equal(column(tt, 800, 400), none) {
+			t.Error("vertical thumb stayed visible after the pointer left")
+		}
+	})
+
+	// Both layouts: hovering a collapsed-region separator or the find bar
+	// keeps the vertical scroll bar visible.
+	b2 := append([]string(nil), a...)
+	for i := 40; i < len(b2); i += 10 {
+		b2[i] = "changed " + strconv.Itoa(i)
+	}
+	for _, tc := range []struct {
+		name   string
+		layout DiffLayout
+	}{
+		{"split-parts", DiffSplit},
+		{"unified-parts", DiffUnified},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sepEl ui.Element
+			d := &DiffState{Old: NewBuffer(strings.Join(a, "\n")), New: NewBuffer(strings.Join(b2, "\n")), Layout: tc.layout}
+			d.RenderSeparator = func(sep ui.Element, s *DiffSeparator) {
+				if !sepEl.Valid() {
+					sepEl = sep
+				}
+				DefaultSeparator(sep, s)
+			}
+			tt := ui.NewTester(func() { DiffView(d).Style(fillStyle) }, 800, 300)
+			defer tt.Close()
+
+			tt.MoveTo(away)
+			none := column(tt, 800, 300)
+
+			if !sepEl.Valid() {
+				t.Fatal("setup produced no separator")
+			}
+			tt.MoveTo(sepEl.Bounds().Center())
+			if slices.Equal(column(tt, 800, 300), none) {
+				t.Error("vertical thumb did not show with pointer over a separator")
+			}
+
+			d.Find("changed")
+			tt.MoveTo(away)
+			noneWithFind := column(tt, 800, 300)
+			closeBtn, ok := tt.Find("Close")
+			if !ok {
+				t.Fatal("find bar Close button not found")
+			}
+			tt.MoveTo(closeBtn.Center())
+			if slices.Equal(column(tt, 800, 300), noneWithFind) {
+				t.Error("vertical thumb did not show with pointer over the find bar")
+			}
+
+			tt.MoveTo(away)
+			if !slices.Equal(column(tt, 800, 300), noneWithFind) {
+				t.Error("vertical thumb stayed visible after the pointer left")
+			}
+		})
+	}
+}
+
 // Unchanged lines collapsed into a separator are at the separator's top,
 // before the first change, between changes and after the last, on both
 // sides of both layouts; past the last line is the height of the diff.
@@ -2048,6 +2202,146 @@ func TestDiffLargeTypingWhileComparing(t *testing.T) {
 	waitCompared(t, tt, d)
 	if got, want := d.Hunks(), syncHunks(old, d.New.String(), true); !slices.Equal(got, want) {
 		t.Fatalf("hunks %v, want %v", got, want)
+	}
+}
+
+// A binding reading Comparing, Hunks and Stats hears that a comparison off
+// the main thread ended, in both layouts, also after Refresh while it ran
+// and whether the binding sits before or after DiffView (#4614).
+func TestDiffComparingBindingEndsAfterRefresh(t *testing.T) {
+	old, nw := largeDiffTexts(diffSyncLines)
+	wantHunks := diffSyncLines / 50
+	for _, layout := range []struct {
+		name   string
+		layout DiffLayout
+	}{{"split", DiffSplit}, {"unified", DiffUnified}} {
+		for _, refresh := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/refresh=%v", layout.name, refresh), func(t *testing.T) {
+				jobs := holdDiffs(t)
+				d := &DiffState{Layout: layout.layout, Old: NewBuffer(old), New: NewBuffer(nw)}
+				said := ""
+				tt := ui.NewTester(func() {
+					ui.Column().Style(fillStyle).Children(func() {
+						DiffView(d).Style(style.Width(style.Fill), style.Grow(1))
+						ui.Text(func() string {
+							a, del := d.Stats()
+							said = fmt.Sprintf("comparing=%v hunks=%d +%d -%d", d.Comparing(), len(d.Hunks()), a, del)
+							return said
+						})
+					})
+				}, 700, 400)
+				tt.Frame()
+				if refresh {
+					d.Refresh()
+					tt.Frame()
+				}
+				if len(*jobs) != 1 {
+					t.Fatalf("started %d comparisons, want 1", len(*jobs))
+				}
+				if want := "comparing=true hunks=0 +0 -0"; said != want || !tt.HasText(want) {
+					t.Fatalf("while comparing: said=%q texts=%q, want %q", said, tt.Texts(), want)
+				}
+				(*jobs)[0]()
+				tt.Frame()
+				want := fmt.Sprintf("comparing=false hunks=%d +%d -%d", wantHunks, wantHunks, wantHunks)
+				if said != want || !tt.HasText(want) {
+					t.Fatalf("after comparison ended: said=%q texts=%q (Comparing=%v), want %q", said, tt.Texts(), d.Comparing(), want)
+				}
+				if w := tt.OwnedWrites(); len(w) > 0 {
+					t.Fatalf("owned writes reported: %v", w)
+				}
+			})
+		}
+		// A status bar placed before DiffView updates in the same frame when a
+		// comparison started after mount ends.
+		t.Run(layout.name+"/before", func(t *testing.T) {
+			jobs := holdDiffs(t)
+			d := &DiffState{Layout: layout.layout, Old: NewBuffer("a\n"), New: NewBuffer("a\n")}
+			said := ""
+			tt := ui.NewTester(func() {
+				ui.Column().Style(fillStyle).Children(func() {
+					ui.Text(func() string {
+						a, del := d.Stats()
+						said = fmt.Sprintf("comparing=%v hunks=%d +%d -%d", d.Comparing(), len(d.Hunks()), a, del)
+						return said
+					})
+					DiffView(d).Style(style.Width(style.Fill), style.Grow(1))
+				})
+			}, 700, 400)
+			tt.Frame()
+			d.Old, d.New = NewBuffer(old), NewBuffer(nw)
+			d.Refresh()
+			tt.Frame()
+			if len(*jobs) != 1 {
+				t.Fatalf("started %d comparisons, want 1", len(*jobs))
+			}
+			if want := "comparing=true hunks=0 +0 -0"; said != want || !tt.HasText(want) {
+				t.Fatalf("while comparing: said=%q texts=%q, want %q", said, tt.Texts(), want)
+			}
+			(*jobs)[0]()
+			tt.Frame()
+			want := fmt.Sprintf("comparing=false hunks=%d +%d -%d", wantHunks, wantHunks, wantHunks)
+			if said != want || !tt.HasText(want) {
+				t.Fatalf("after comparison ended: said=%q texts=%q (Comparing=%v), want %q", said, tt.Texts(), d.Comparing(), want)
+			}
+			if w := tt.OwnedWrites(); len(w) > 0 {
+				t.Fatalf("owned writes reported: %v", w)
+			}
+		})
+	}
+}
+
+// Swapping Old/New to fresh buffers (or the same buffer while a large
+// comparison runs) notifies bindings in both layouts.
+func TestDiffBindingsFollowBufferSwap(t *testing.T) {
+	old, nw := largeDiffTexts(diffSyncLines)
+	for _, layout := range []struct {
+		name   string
+		layout DiffLayout
+	}{{"split", DiffSplit}, {"unified", DiffUnified}} {
+		t.Run(layout.name, func(t *testing.T) {
+			jobs := holdDiffs(t)
+			d := &DiffState{Layout: layout.layout, Old: NewBuffer("a\n"), New: NewBuffer("b\n")}
+			tt := ui.NewTester(func() {
+				ui.Column().Style(fillStyle).Children(func() {
+					DiffView(d).Style(style.Width(style.Fill), style.Grow(1))
+					ui.Text(func() string {
+						a, del := d.Stats()
+						return fmt.Sprintf("comparing=%v +%d -%d", d.Comparing(), a, del)
+					})
+				})
+			}, 700, 400)
+			tt.Frame()
+			d.Refresh()
+			tt.Frame()
+			if !tt.HasText("comparing=false +1 -1") {
+				t.Fatalf("initial texts=%q", tt.Texts())
+			}
+			// Fresh buffers both start at version 0.
+			d.Old, d.New = NewBuffer("1\n2\n3\n"), NewBuffer("1\n")
+			d.Refresh()
+			tt.Frame()
+			if !tt.HasText("comparing=false +0 -2") {
+				t.Fatalf("after buffer swap: texts=%q", tt.Texts())
+			}
+			// Large buffers start a background comparison, then setting New = Old
+			// cancels it without incrementing model.version.
+			d.Old, d.New = NewBuffer(old), NewBuffer(nw)
+			d.Refresh()
+			tt.Frame()
+			if len(*jobs) != 1 || !tt.HasText("comparing=true +0 -0") {
+				t.Fatalf("after large swap: jobs=%d texts=%q", len(*jobs), tt.Texts())
+			}
+			d.New = d.Old
+			d.Refresh()
+			tt.Frame()
+			if !tt.HasText("comparing=false +0 -0") {
+				t.Fatalf("after setting New = Old: texts=%q (Comparing=%v)", tt.Texts(), d.Comparing())
+			}
+			if w := tt.OwnedWrites(); len(w) > 0 {
+				t.Fatalf("owned writes reported: %v", w)
+			}
+		})
 	}
 }
 

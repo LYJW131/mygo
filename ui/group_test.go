@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"testing"
 	"time"
@@ -137,14 +138,15 @@ func TestOpacityGroupComesBack(t *testing.T) {
 		})
 	}, 100, 100)
 	nearPixel(t, tt.Image(), 70, 30, [3]int{255, 127, 127})
-	if len(tt.scene().Canvases) != 1 || tt.scene().Canvases[0].Transient {
-		t.Fatal("expected a kept layer while the group is faded")
+	canvases := tt.scene().Canvases
+	if len(canvases) != 1 || canvases[0].Transient {
+		t.Fatal("the faded group did not keep its layer")
 	}
-	layer := tt.scene().Canvases[0]
+	layer := canvases[0]
 	faded.Set(false)
 	tt.Frame()
 	if !layer.Transient {
-		t.Error("the opaque group did not let go of its layer")
+		t.Error("the group kept its layer after becoming opaque")
 	}
 	nearPixel(t, tt.Image(), 70, 30, [3]int{255, 0, 0})
 	label.Set("b")
@@ -783,6 +785,75 @@ func TestOpacityGroupUpdatesWhileTransparent(t *testing.T) {
 				t.Error("the same contents were redrawn just to change opacity")
 			}
 		})
+	}
+}
+
+// A page swapped deep inside a faded pane while it is at opacity 0
+// (#4180): fading back in, to a group's half opacity or to a Cache's
+// full one, shows the new page, as do later changes. A Cache under a
+// parent faded out does the same.
+func TestFadedLayerShowsChangesMadeAtOpacityZero(t *testing.T) {
+	white := style.Background(style.RGB(255, 255, 255))
+	full := []style.Attr{style.Width(60), style.Height(40)}
+	colors := []style.Color{style.RGB(255, 0, 0), style.RGB(0, 255, 0), style.RGB(0, 0, 255)}
+	for _, kind := range []string{"group", "cache", "cache inside"} {
+		for _, to := range []float32{.5, 1} {
+			t.Run(fmt.Sprint(kind, " to ", to), func(t *testing.T) {
+				opacity := NewSignal[float32](.5)
+				page := NewSignal(0)
+				var leaf Element
+				tt := NewTester(func() {
+					pane := Box().Style(append(full, white, LiveOpacity(opacity))...)
+					content := func() {
+						Box().Style(full...).Children(func() {
+							DynamicOn(page.Get, func(i int) {
+								Box().Style(full...).Children(func() {
+									leaf = Box().Style(append(full, style.Background(colors[i]))...)
+								})
+							})
+						})
+					}
+					switch kind {
+					case "cache":
+						pane.Cache().Children(content)
+					case "cache inside":
+						pane.Children(func() { Box().Style(append(full, white)...).Cache().Children(content) })
+					default:
+						pane.Children(content)
+					}
+				}, 60, 40)
+				defer tt.Close()
+				// Its main color, at whatever opacity it shows.
+				shows := func(want int) {
+					t.Helper()
+					p := tt.Image().RGBAAt(30, 20)
+					c := [3]int{255 - int(p.R), 255 - int(p.G), 255 - int(p.B)}
+					for i := range c {
+						if i != want && c[i] <= c[want] {
+							t.Fatalf("pixel %v, want mostly %s", p, [...]string{"red", "green", "blue"}[want])
+						}
+					}
+				}
+				shows(0)
+				opacity.Set(0)
+				tt.Frame()
+				page.Set(1)
+				tt.Frame()
+				tt.Frame()
+				page.Set(2)
+				tt.Frame()
+				opacity.Set(to)
+				tt.Frame()
+				shows(2)
+				leaf.Style(style.Background(colors[1]))
+				tt.Frame()
+				shows(1)
+				opacity.Set(1)
+				page.Set(0)
+				tt.Frame()
+				shows(0)
+			})
+		}
 	}
 }
 

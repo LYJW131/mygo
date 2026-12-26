@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"cmp"
 	"context"
 	"crypto/ed25519"
@@ -16,7 +17,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,7 +25,16 @@ import (
 
 	"github.com/egoist/mygo/internal/update"
 	"github.com/egoist/mygo/internal/update/pq"
+	kflate "github.com/klauspost/compress/flate"
+	kgzip "github.com/klauspost/compress/gzip"
 )
+
+func init() {
+	update.NewFlateWriter = func(w io.Writer) update.FlateWriter {
+		z, _ := kflate.NewWriter(w, kflate.BestCompression)
+		return z
+	}
+}
 
 // Signed updates (mygo.Updater): `mygo keygen` creates the key pair,
 // `mygo build` signs an archive of each platform's app with the private key
@@ -157,7 +166,8 @@ func (c *Config) updateFile(name string, latest bool) string {
 }
 
 // updateFlags are the -ldflags that point the build for target at its
-// manifest.
+// manifest, and tell a Linux build that its releases have an AppImage, which
+// it updates itself from when it runs as one.
 func updateFlags(c *Config, target string) string {
 	if c.Updates == nil {
 		return ""
@@ -167,6 +177,9 @@ func updateFlags(c *Config, target string) string {
 		" -X github.com/egoist/mygo.packageUpdateTarget=" + target
 	if len(c.Updates.PublicKeys) > 0 {
 		flags += " -X " + ldflagsQuote("github.com/egoist/mygo.packageUpdateKeys="+pq.FormatKeys(c.Updates.PublicKeys))
+	}
+	if goarch, ok := strings.CutPrefix(target, "linux-"); ok && appImageArch[goarch] != "" && c.Linux.builds("appimage") {
+		flags += " -X github.com/egoist/mygo.packageAppImage=1"
 	}
 	return flags
 }
@@ -284,9 +297,10 @@ func (c *Config) releaseNotes() (string, []update.ReleaseNote, error) {
 // writeArchive archives the entries of stage, the app of target: updates
 // install the archive, and Linux users extract it (install.sh). With
 // updates and their signing key, it signs the archive, makes delta updates
-// from earlier versions and writes the manifest. It returns the files
-// written, none but on Linux without the key.
-func writeArchive(c *Config, stage, target string, entries []string) ([]string, error) {
+// from earlier versions and writes the manifest, which names appImage too,
+// the app as an AppImage, when it is not "". It returns the files written,
+// none but on Linux without the key.
+func writeArchive(c *Config, stage, target string, entries []string, appImage string) ([]string, error) {
 	var key *signingKeys
 	if c.Updates != nil {
 		var err error
@@ -333,6 +347,20 @@ func writeArchive(c *Config, stage, target string, entries []string) ([]string, 
 		Signature:  sig,
 		Signature2: sig2,
 		Signatures: sigs,
+	}
+	if appImage != "" {
+		file := update.File{App: c.Identifier, Kind: "appimage", Target: target, Version: c.Version}
+		size, sig, sig2, sigs, err := signFile(appImage, key, file)
+		if err != nil {
+			return nil, err
+		}
+		m.AppImage = &update.Image{
+			URL:        c.updateFile(filepath.Base(appImage), false),
+			Size:       size,
+			Signature:  sig,
+			Signature2: sig2,
+			Signatures: sigs,
+		}
 	}
 	files := []string{archive}
 	if n := c.Updates.deltas(); n > 0 {
@@ -453,8 +481,29 @@ func writeSigned(path string, keys *signingKeys, file update.File, write func(io
 
 // maxDeltaWorkers bounds concurrent delta builds so a large updates.deltas
 // does not multiply bsdiff's memory use (about 10x the executable size per
-// worker) past a CI runner's RAM.
-var maxDeltaWorkers = 4
+// worker) past a CI runner's RAM. Tests may override it.
+var maxDeltaWorkers = 3
+
+// signFile returns the size and signatures of the file at path: that of
+// its digest, that of its statement and those of its statement with the
+// post-quantum keys.
+func signFile(path string, keys *signingKeys, file update.File) (size int64, sig, sig2 string, sigs []update.Signature, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, "", "", nil, err
+	}
+	defer f.Close()
+	sum := sha256.New()
+	n, err := io.Copy(sum, f)
+	if err != nil {
+		return 0, "", "", nil, err
+	}
+	digest := sum.Sum(nil)
+	if sigs, err = pq.SignFile(keys.pq, file, digest); err != nil {
+		return 0, "", "", nil, err
+	}
+	return n, update.Sign(keys.ed25519, digest), update.SignFile(keys.ed25519, file, digest), sigs, nil
+}
 
 // writeDeltas makes delta updates to the app of target in stage from the
 // n versions before it, as Sparkle does: the version of the published
@@ -492,15 +541,6 @@ func writeDeltas(c *Config, key *signingKeys, stage, target string, entries []st
 	bases = bases[:min(len(bases), n)]
 	m.Previous = bases[:min(len(bases), n-1)]
 
-	// The work sits in the stage, not the system temp directory: the archives
-	// it unpacks hold the app of an earlier version, whose executable an
-	// antivirus holds under quarantine when it reads it from %TEMP%, failing
-	// the read and with it that version's delta.
-	work, err := os.MkdirTemp(stage, ".delta-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(work)
 	// The app as the delta has it: inside the bundle on macOS.
 	newDir, newEntries := stage, entries
 	var executables []string
@@ -514,71 +554,70 @@ func writeDeltas(c *Config, key *signingKeys, stage, target string, entries []st
 			executables = []string{"Contents/MacOS/" + name}
 		}
 	}
-	get := c.archiveGetter()
-	slug := c.slug()
-	file := update.File{App: c.Identifier, Target: target, Version: c.Version}
 
-	type deltaResult struct {
-		path   string
-		delta  update.Delta
-		err    error
-		escape bool
-		tooBig bool
+	app, err := update.LoadDeltaTarget(c.Version, newDir, newEntries, executables...)
+	if err != nil {
+		return nil, err
 	}
-	results := make([]deltaResult, len(bases))
-	workers := min(len(bases), max(1, runtime.GOMAXPROCS(0)))
+	// Keep the downloads under the stage. The same path checks the size and
+	// signature of every archive before the first byte is decompressed.
+	work, err := os.MkdirTemp(stage, ".delta-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(work)
+
+	// Build up to the usual three deltas at once, even when the manifest
+	// lists many more. Collect files and diagnostics in manifest order.
+	type result struct {
+		name, path string
+		delta      update.Delta
+		err        error
+	}
+	results := make([]result, len(bases))
+	get := c.archiveGetter()
+	file := update.File{App: c.Identifier, Target: target, Version: c.Version}
+	workers := 3
 	if maxDeltaWorkers > 0 {
-		workers = min(workers, maxDeltaWorkers)
+		workers = maxDeltaWorkers
 	}
-	jobs := make(chan int, len(bases))
-	for i := range bases {
-		jobs <- i
-	}
-	close(jobs)
+	slots := make(chan struct{}, workers)
 	var wg sync.WaitGroup
-	for range workers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range jobs {
-				base := bases[i]
-				name := slug + "-" + base.Version + "-to-" + c.Version + "-" + target + ".delta"
-				path, inside := deltaPath(stage, name)
-				if !inside {
-					results[i] = deltaResult{escape: true}
-					continue
-				}
-				d, err := writeDelta(get, key, base, filepath.Join(work, strconv.Itoa(i)), path, file, newDir, newEntries, executables)
-				switch {
-				case err != nil:
-					results[i] = deltaResult{err: err}
-				case d.Size >= m.Size:
-					os.Remove(path)
-					results[i] = deltaResult{tooBig: true}
-				default:
-					d.URL = c.updateFile(name, false)
-					results[i] = deltaResult{path: path, delta: d}
-				}
-			}
-		}()
+	for i, base := range bases {
+		r := &results[i]
+		r.name = c.slug() + "-" + base.Version + "-to-" + c.Version + "-" + target + ".delta"
+		var inside bool
+		r.path, inside = deltaPath(stage, r.name)
+		if !inside {
+			r.err = errors.New("its delta path escapes the staging directory")
+			continue
+		}
+		slots <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			archive := filepath.Join(work, strconv.Itoa(i))
+			defer os.Remove(archive)
+			r.delta, r.err = writeDelta(get, key, base, archive, r.path, file, app)
+		})
 	}
 	wg.Wait()
 
 	var files []string
-	for i, base := range bases {
-		res := results[i]
+	for i, r := range results {
+		d := r.delta
 		switch {
-		case res.escape:
-			warnf("No delta update from %s for %s: its delta path escapes the staging directory", base.Version, target)
-		case res.err != nil:
-			warnf("No delta update from %s for %s: %v", base.Version, target, res.err)
-		case res.tooBig:
-			logf("No delta update from %s for %s: it is not smaller than the archive", base.Version, target)
-		default:
-			m.Deltas = append(m.Deltas, res.delta)
-			files = append(files, res.path)
-			logf("Made the delta update from %s for %s: %s, instead of %s", base.Version, target, formatSize(res.delta.Size), formatSize(m.Size))
+		case r.err != nil:
+			warnf("No delta update from %s for %s: %v", bases[i].Version, target, r.err)
+			continue
+		case d.Size >= m.Size:
+			os.Remove(r.path)
+			logf("No delta update from %s for %s: it is not smaller than the archive", d.From, target)
+			continue
 		}
+		d.URL = c.updateFile(r.name, false)
+		m.Deltas = append(m.Deltas, d)
+		files = append(files, r.path)
+		logf("Made the delta update from %s for %s: %s, instead of %s", d.From, target, formatSize(d.Size), formatSize(m.Size))
 	}
 	return files, nil
 }
@@ -595,38 +634,27 @@ func deltaPath(stage, name string) (string, bool) {
 	return path, true
 }
 
-// writeDelta downloads the archive of base into work with get, checks that
-// it is signed with key, and writes the delta from it to the app in newDir,
-// the delta file (its From is base's version), to path.
-func writeDelta(get archiveGetter, key *signingKeys, base update.Archive, work, path string, file update.File, newDir string, newEntries, executables []string) (update.Delta, error) {
-	if err := os.MkdirAll(work, 0o755); err != nil {
-		return update.Delta{}, err
-	}
-	defer os.RemoveAll(work)
-	archive := filepath.Join(work, "archive.tar.gz")
-	if err := fetchSigned(get, base.URL, base.Size, base.Signature, key.ed25519.Public().(ed25519.PublicKey), archive); err != nil {
+// writeDelta downloads and verifies base, then writes the signed delta
+// from its archive to app. Only the compressed archive goes to disk.
+func writeDelta(get archiveGetter, key *signingKeys, base update.Archive, archive, path string, file update.File, app *update.DeltaTarget) (update.Delta, error) {
+	pub := key.ed25519.Public().(ed25519.PublicKey)
+	if err := fetchSigned(get, base.URL, base.Size, base.Signature, pub, archive); err != nil {
 		return update.Delta{}, err
 	}
 	f, err := os.Open(archive)
 	if err != nil {
 		return update.Delta{}, err
 	}
-	oldDir := filepath.Join(work, "app")
-	err = update.ExtractArchive(f, oldDir)
-	f.Close()
+	defer f.Close()
+	gz, err := kgzip.NewReader(bufio.NewReaderSize(f, 256<<10))
 	if err != nil {
 		return update.Delta{}, err
 	}
-	if newEntries == nil { // a bundle
-		all, _ := os.ReadDir(oldDir)
-		if len(all) != 1 || !strings.HasSuffix(all[0].Name(), ".app") {
-			return update.Delta{}, errors.New("its archive holds no app bundle")
-		}
-		oldDir = filepath.Join(oldDir, all[0].Name())
-	}
+	defer gz.Close()
+
 	file.Kind, file.From = "delta", base.Version
 	size, sig, sig2, sigs, err := writeSigned(path, key, file, func(w io.Writer) error {
-		return update.WriteDelta(w, base.Version, file.Version, oldDir, newDir, newEntries, executables...)
+		return app.WriteDeltaFromTar(w, base.Version, gz, strings.HasPrefix(file.Target, "darwin-"))
 	})
 	if err != nil {
 		os.Remove(path)

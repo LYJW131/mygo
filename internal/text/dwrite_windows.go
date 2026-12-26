@@ -439,7 +439,8 @@ type dwrite struct {
 	wrapFonts map[formatKey]*wrapFont
 	textSeed  maphash.Seed
 	frame     uint64
-	thin      map[uintptr]bool // whether a font face is too thin for antialiasing
+	thin      map[uintptr]bool    // whether a font face is too thin for antialiasing
+	plain     map[uintptr]uintptr // the face without its simulated bold (plainFace)
 
 	// The system's settings for text (settings): its rendering parameters,
 	// the correction renderers apply, whether it smooths fonts with
@@ -466,6 +467,23 @@ type dwrite struct {
 	// firsts is room for the code unit starting the cluster of each glyph of
 	// a run (run).
 	firsts []uint32
+	// Reusable shaping buffers, not retained past the call that fills them.
+	u16          []uint16
+	index        []int
+	units        []uint32
+	metrics      []dwLineMetrics
+	ends         []uint32
+	clusters     []dwClusterMetrics
+	drawRuns     []dwRun
+	drawGlyphs   []uint16
+	drawAdvances []float32
+	drawOffsets  []dwGlyphOffset
+	drawClusters []uint16
+	hit          struct {
+		x, y  float32
+		m     dwHitTestMetrics
+		count uint32
+	}
 }
 
 // appFont is a font file the app registers: its own families, the
@@ -543,6 +561,7 @@ func newDWrite() (*dwrite, error) {
 		wrapFonts: map[formatKey]*wrapFont{},
 		textSeed:  maphash.MakeSeed(),
 		thin:      map[uintptr]bool{},
+		plain:     map[uintptr]uintptr{},
 		aliases:   map[string]string{},
 	}
 	hr, _, _ := procDWriteCreate.Call(factoryTypeShared, uintptr(unsafe.Pointer(&iidIDWriteFactory)), uintptr(unsafe.Pointer(&e.factory)))
@@ -961,7 +980,11 @@ var (
 	rendererVtbl [10]uintptr
 	rendererObj  struct{ vtbl *[10]uintptr }
 	drawMu       sync.Mutex
-	drawing      []dwRun
+	drawing      []dwRawRun
+	drawGlyphs   []uint16
+	drawAdvances []float32
+	drawOffsets  []dwGlyphOffset
+	drawClusters []uint16
 )
 
 func textRenderer() uintptr {
@@ -1028,6 +1051,17 @@ func rendererDrawDecoration(this, context, a2, a3, a4, a5 uintptr) uintptr { ret
 
 func rendererDrawInlineObject(this, context, a2, a3, a4, a5, a6, a7 uintptr) uintptr { return 0 }
 
+// dwRawRun records a glyph run inside the flat draw buffers during Draw.
+type dwRawRun struct {
+	face   uintptr
+	size   float32
+	rtl    bool
+	pos, n uint32
+	g0, g1 int
+	o0, o1 int
+	c0, c1 int
+}
+
 // dwRun is a glyph run of a layout, copied.
 type dwRun struct {
 	face     uintptr
@@ -1042,18 +1076,80 @@ type dwRun struct {
 
 func collect(run *dwGlyphRun, desc *dwGlyphRunDescription) {
 	n := int(run.glyphCount)
-	r := dwRun{face: run.fontFace, size: run.fontEmSize, rtl: run.bidiLevel&1 != 0, pos: desc.textPosition, n: desc.textLength}
+	r := dwRawRun{face: run.fontFace, size: run.fontEmSize, rtl: run.bidiLevel&1 != 0, pos: desc.textPosition, n: desc.textLength}
 	if n > 0 {
-		r.glyphs = slices.Clone(unsafe.Slice(run.glyphIndices, n))
-		r.advances = slices.Clone(unsafe.Slice(run.glyphAdvances, n))
+		r.g0 = len(drawGlyphs)
+		drawGlyphs = append(drawGlyphs, unsafe.Slice(run.glyphIndices, n)...)
+		drawAdvances = append(drawAdvances, unsafe.Slice(run.glyphAdvances, n)...)
+		r.g1 = len(drawGlyphs)
 		if run.glyphOffsets != nil {
-			r.offsets = slices.Clone(unsafe.Slice(run.glyphOffsets, n))
+			r.o0 = len(drawOffsets)
+			drawOffsets = append(drawOffsets, unsafe.Slice(run.glyphOffsets, n)...)
+			r.o1 = len(drawOffsets)
 		}
 	}
 	if desc.clusterMap != nil && desc.textLength > 0 {
-		r.clusters = slices.Clone(unsafe.Slice(desc.clusterMap, desc.textLength))
+		r.c0 = len(drawClusters)
+		drawClusters = append(drawClusters, unsafe.Slice(desc.clusterMap, desc.textLength)...)
+		r.c1 = len(drawClusters)
 	}
 	drawing = append(drawing, r)
+}
+
+// drawLayoutRuns runs IDWriteTextLayout::Draw and copies the collected runs
+// into e's flat scratch buffers without per-run allocations.
+func (e *dwrite) drawLayoutRuns(layout uintptr) []dwRun {
+	drawMu.Lock()
+	drawing = drawing[:0]
+	drawGlyphs = drawGlyphs[:0]
+	drawAdvances = drawAdvances[:0]
+	drawOffsets = drawOffsets[:0]
+	drawClusters = drawClusters[:0]
+	method[func(this, context, renderer uintptr, x, y float32) uintptr](layout, layoutDraw)(layout, 0, textRenderer(), 0, 0)
+	e.drawGlyphs = append(e.drawGlyphs[:0], drawGlyphs...)
+	e.drawAdvances = append(e.drawAdvances[:0], drawAdvances...)
+	e.drawOffsets = append(e.drawOffsets[:0], drawOffsets...)
+	e.drawClusters = append(e.drawClusters[:0], drawClusters...)
+	e.drawRuns = e.drawRuns[:0]
+	for _, r := range drawing {
+		dr := dwRun{
+			face:     r.face,
+			size:     r.size,
+			rtl:      r.rtl,
+			pos:      r.pos,
+			n:        r.n,
+			glyphs:   e.drawGlyphs[r.g0:r.g1],
+			advances: e.drawAdvances[r.g0:r.g1],
+		}
+		if r.o1 > r.o0 {
+			dr.offsets = e.drawOffsets[r.o0:r.o1]
+		}
+		if r.c1 > r.c0 {
+			dr.clusters = e.drawClusters[r.c0:r.c1]
+		}
+		e.drawRuns = append(e.drawRuns, dr)
+	}
+	if cap(drawGlyphs) > maxScratch {
+		drawing, drawGlyphs, drawAdvances, drawOffsets, drawClusters = nil, nil, nil, nil, nil
+	}
+	drawMu.Unlock()
+	return e.drawRuns
+}
+
+// dropShapingBufs releases reusable shaping scratch when idle or after large texts.
+func (e *dwrite) dropShapingBufs(force bool) {
+	if force || cap(e.u16) > maxScratch {
+		e.u16, e.index, e.units = nil, nil, nil
+	}
+	if force || cap(e.metrics) > maxScratch {
+		e.metrics, e.ends = nil, nil
+	}
+	if force || cap(e.clusters) > maxScratch {
+		e.clusters = nil
+	}
+	if force || cap(e.drawGlyphs) > maxScratch || cap(e.drawClusters) > maxScratch {
+		e.drawRuns, e.drawGlyphs, e.drawAdvances, e.drawOffsets, e.drawClusters = nil, nil, nil, nil, nil
+	}
 }
 
 func (e *dwrite) shape(text []rune, style Style, spans []Span, width float32, rtl, wholeWords bool) []shapedLine {
@@ -1074,7 +1170,16 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	if format == 0 || len(text) == 0 {
 		return nil
 	}
-	u16, index := utf16Text(text)
+	keepsWords := keepsAnyWords(style.Lang, spans)
+	var u16 []uint16
+	var index []int
+	if keepsWords {
+		// keepWords calls e.shape recursively while still reading index.
+		u16, index = utf16Text(text)
+	} else {
+		e.u16, e.index = appendUTF16(e.u16[:0], e.index[:0], text)
+		u16, index = e.u16, e.index
+	}
 	// A line as wide as the width fits it: the layout that gave the width
 	// summed the same advances, and may come out a rounding under them, which
 	// would wrap the line's last cluster (as canvas_js.go allows too).
@@ -1112,29 +1217,30 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		call(layout, formatSetTextAlignment, textAlignmentTrailing)
 	}
 
-	var count uint32
-	if hr := call(layout, layoutGetLineMetrics, 0, 0, uintptr(unsafe.Pointer(&count))); failed(hr) && uint32(hr) != errNotSufficientBuffer || count == 0 {
+	e.hit.count = 0
+	metrics := growTo(e.metrics, max(cap(e.metrics), 16))
+	e.metrics = metrics
+	hr = call(layout, layoutGetLineMetrics, uintptr(unsafe.Pointer(&metrics[0])), uintptr(len(metrics)), uintptr(unsafe.Pointer(&e.hit.count)))
+	if uint32(hr) == errNotSufficientBuffer && e.hit.count > 0 {
+		metrics = growTo(e.metrics, int(e.hit.count))
+		e.metrics = metrics
+		hr = call(layout, layoutGetLineMetrics, uintptr(unsafe.Pointer(&metrics[0])), uintptr(len(metrics)), uintptr(unsafe.Pointer(&e.hit.count)))
+	}
+	if failed(hr) || e.hit.count == 0 {
 		return nil
 	}
-	metrics := make([]dwLineMetrics, count)
-	if failed(call(layout, layoutGetLineMetrics, uintptr(unsafe.Pointer(&metrics[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))) {
-		return nil
-	}
-	if count > 1 && keepsAnyWords(style.Lang, spans) {
+	metrics = metrics[:e.hit.count]
+	if len(metrics) > 1 && keepsWords {
 		if lines := e.keepWords(layout, text, style, spans, wrapAt, rtl, wholeWords, metrics, index); lines != nil {
 			return lines
 		}
 	}
 
-	drawMu.Lock()
-	drawing = drawing[:0]
-	method[func(this, context, renderer uintptr, x, y float32) uintptr](layout, layoutDraw)(layout, 0, textRenderer(), 0, 0)
-	runs := slices.Clone(drawing)
-	drawMu.Unlock()
-	runs = tabRuns(layout, u16, runs)
+	runs := tabRuns(layout, u16, e.drawLayoutRuns(layout))
 
 	lines := make([]shapedLine, len(metrics))
-	ends := make([]uint32, len(metrics)) // the code unit ending each line
+	ends := growTo(e.ends, len(metrics)) // the code unit ending each line
+	e.ends = ends
 	pos := uint32(0)
 	for i, m := range metrics {
 		lines[i].start = index[min(int(pos), len(u16))]
@@ -1154,10 +1260,8 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		if !r.rtl {
 			at += r.firstGlyphUnit()
 		}
-		var x, y float32
-		var hit dwHitTestMetrics
-		call(layout, layoutHitTestTextPosition, uintptr(at), 0, uintptr(unsafe.Pointer(&x)), uintptr(unsafe.Pointer(&y)), uintptr(unsafe.Pointer(&hit)))
-		run, left := e.run(layout, u16, r, x, index)
+		call(layout, layoutHitTestTextPosition, uintptr(at), 0, uintptr(unsafe.Pointer(&e.hit.x)), uintptr(unsafe.Pointer(&e.hit.y)), uintptr(unsafe.Pointer(&e.hit.m)))
+		run, left := e.run(layout, u16, r, e.hit.x, index)
 		// The runs of a line go from left to right, whatever order
 		// DirectWrite draws them in: a line is few runs, nearly in order,
 		// insertion sorted.
@@ -1170,14 +1274,7 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 		lefts[li], lines[li].runs = ls, rs
 	}
 	if len(objects.objects) > 0 {
-		units := make([]uint32, len(text)+1)
-		for i, r := range text {
-			units[i+1] = units[i] + 1
-			if r >= 0x10000 {
-				units[i+1]++
-			}
-		}
-		objectRuns(layout, lines, ends, spans, units, index)
+		objectRuns(layout, lines, ends, spans, e.units, index)
 	}
 	return lines
 }
@@ -1187,6 +1284,8 @@ const (
 	clusterCanWrapLineAfter = 1 << iota
 	clusterIsWhitespace
 	clusterIsNewline
+	clusterIsSoftHyphen
+	clusterIsRightToLeft
 )
 
 // keepWords breaks text, which layout laid out in lines of metrics, at
@@ -1359,7 +1458,9 @@ func distance(r dwRun, i uint32) uint32 {
 func (e *dwrite) typeset(objects *layoutObjects, layout uintptr, style Style, spans []Span, text []rune) {
 	// The code unit of each rune, and a DWRITE_TEXT_RANGE of runes, passed
 	// in a register.
-	units := make([]uint32, len(text)+1)
+	units := growTo(e.units, len(text)+1)
+	e.units = units
+	units[0] = 0
 	for i, r := range text {
 		units[i+1] = units[i] + 1
 		if r >= 0x10000 {
@@ -1791,7 +1892,190 @@ func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bo
 		}
 	}
 	subpixel = subpixel && e.clearType
-	a, r, ok := e.analyzeAs(&run, dx, 0, mode, gridFit, subpixel)
+	var b bitmap
+	if plain := e.plainFace(f.native); plain != 0 && mode != renderingModeAliased {
+		run.fontFace = plain
+		b = e.embolden(&run, dx, mode, gridFit, subpixel)
+	} else {
+		b = e.rasterize(&run, dx, 0, mode, gridFit, subpixel)
+	}
+	return b.scaleCoverage(ratio)
+}
+
+// simulationBold is DWRITE_FONT_SIMULATIONS_BOLD.
+const simulationBold = 1
+
+// plainFace returns the face of a font whose bold DirectWrite simulates,
+// without the simulation; 0 for other faces, and before Windows 10 1803.
+func (e *dwrite) plainFace(face uintptr) uintptr {
+	sim := call(face, faceGetSimulations)
+	if sim&simulationBold == 0 {
+		return 0
+	}
+	if p, ok := e.plain[face]; ok {
+		return p
+	}
+	var plain uintptr
+	if f5 := queryInterface(face, &iidIDWriteFontFace5); f5 != 0 {
+		n := uint32(call(f5, face5GetFontAxisValueCount))
+		values := make([]axisValue, max(n, 1))
+		var res uintptr
+		if !failed(call(f5, face5GetFontAxisValues, uintptr(unsafe.Pointer(&values[0])), uintptr(n))) &&
+			!failed(call(f5, face5GetFontResource, uintptr(unsafe.Pointer(&res)))) && res != 0 {
+			if failed(call(res, resourceCreateFontFace, sim&^simulationBold, uintptr(unsafe.Pointer(&values[0])), uintptr(n), uintptr(unsafe.Pointer(&plain)))) {
+				plain = 0
+			}
+			release(res)
+		}
+		release(f5)
+	}
+	// The key stays the face's own: a face freed could give its address to
+	// another.
+	call(face, comAddRef)
+	e.plain[face] = plain
+	return plain
+}
+
+// embolden rasterizes a run of a plain face as bold: thicker by a 50th of
+// the em, as much as DirectWrite's simulation widens advances, across and
+// down alike. DirectWrite's own thickens only vertical strokes at text
+// sizes, and thins strokes whose contours overlap others, as those of
+// fonts instanced from variable ones do.
+func (e *dwrite) embolden(run *dwGlyphRun, dx float32, mode, gridFit uintptr, subpixel bool) bitmap {
+	t := run.fontEmSize / 50
+	if t <= 0 {
+		return e.rasterize(run, dx, 0, mode, gridFit, subpixel)
+	}
+	y0 := -t / 2
+	if t < 1 {
+		return lighten(
+			e.rasterize(run, dx, y0, mode, gridFit, subpixel),
+			e.rasterize(run, dx+t, y0, mode, gridFit, subpixel),
+			e.rasterize(run, dx+t/2, 0, mode, gridFit, subpixel),
+			e.rasterize(run, dx, y0+t, mode, gridFit, subpixel),
+			e.rasterize(run, dx+t, y0+t, mode, gridFit, subpixel),
+		)
+	}
+	// Beyond one pixel of thickening, tile the [0, t] x [-t/2, t/2] span by
+	// dilating fractional rasterizations over integer pixel shifts so large
+	// sizes stay solid without ghosting.
+	r0 := int(t)
+	f := t - float32(r0)
+	r5 := int(t - 0.5)
+	var bs [5]bitmap
+	n := 0
+	bs[n] = dilateBitmap(e.rasterize(run, dx, y0, mode, gridFit, subpixel), r0, r0)
+	n++
+	if f > 0 {
+		bs[n] = dilateBitmap(e.rasterize(run, dx+f, y0, mode, gridFit, subpixel), r0, r0)
+		n++
+		bs[n] = dilateBitmap(e.rasterize(run, dx, y0+f, mode, gridFit, subpixel), r0, r0)
+		n++
+		bs[n] = dilateBitmap(e.rasterize(run, dx+f, y0+f, mode, gridFit, subpixel), r0, r0)
+		n++
+	}
+	if f != 0.5 {
+		bs[n] = dilateBitmap(e.rasterize(run, dx+0.5, y0+0.5, mode, gridFit, subpixel), r5, r5)
+		n++
+	}
+	return lighten(bs[:n]...)
+}
+
+// dilateBitmap returns the per-pixel maximum of b shifted by every integer
+// offset (kx, ky) with 0 <= kx <= dx and 0 <= ky <= dy.
+func dilateBitmap(b bitmap, dx, dy int) bitmap {
+	if dx < 0 {
+		dx = 0
+	}
+	if dy < 0 {
+		dy = 0
+	}
+	if (dx == 0 && dy == 0) || len(b.pix) == 0 || b.w == 0 || b.h == 0 {
+		return b
+	}
+	n := 1
+	if b.subpixel {
+		n = 4
+	}
+	w, h := b.w+dx, b.h+dy
+	tmp := make([]byte, n*w*b.h)
+	for y := range b.h {
+		srcRow := b.pix[n*y*b.w : n*(y+1)*b.w]
+		dstRow := tmp[n*y*w : n*(y+1)*w]
+		for k := range dx + 1 {
+			to := dstRow[n*k:]
+			for i, v := range srcRow {
+				to[i] = max(to[i], v)
+			}
+		}
+	}
+	if dy == 0 {
+		return bitmap{left: b.left, top: b.top, w: w, h: b.h, pix: tmp, subpixel: b.subpixel}
+	}
+	out := make([]byte, n*w*h)
+	rowBytes := n * w
+	for y := range b.h {
+		srcRow := tmp[y*rowBytes : (y+1)*rowBytes]
+		for k := range dy + 1 {
+			to := out[(y+k)*rowBytes:]
+			for i, v := range srcRow {
+				to[i] = max(to[i], v)
+			}
+		}
+	}
+	return bitmap{left: b.left, top: b.top, w: w, h: h, pix: out, subpixel: b.subpixel}
+}
+
+// lighten returns the greater coverage of non-empty bitmaps of a kind at
+// each pixel.
+func lighten(bs ...bitmap) bitmap {
+	var first bitmap
+	count := 0
+	var left, top, right, bottom int
+	for _, m := range bs {
+		if len(m.pix) == 0 || m.w == 0 || m.h == 0 {
+			continue
+		}
+		if count == 0 {
+			first = m
+			left, top, right, bottom = m.left, m.top, m.left+m.w, m.top+m.h
+		} else {
+			left = min(left, m.left)
+			top = min(top, m.top)
+			right = max(right, m.left+m.w)
+			bottom = max(bottom, m.top+m.h)
+		}
+		count++
+	}
+	if count == 0 {
+		return bitmap{}
+	}
+	if count == 1 {
+		return first
+	}
+	n := 1
+	if first.subpixel {
+		n = 4
+	}
+	out := bitmap{left: left, top: top, w: right - left, h: bottom - top, subpixel: first.subpixel}
+	out.pix = make([]byte, n*out.w*out.h)
+	for _, m := range bs {
+		if len(m.pix) == 0 || m.w == 0 || m.h == 0 {
+			continue
+		}
+		for y := range m.h {
+			to := out.pix[n*((y+m.top-top)*out.w+m.left-left):]
+			for i, v := range m.pix[n*y*m.w : n*(y+1)*m.w] {
+				to[i] = max(to[i], v)
+			}
+		}
+	}
+	return out
+}
+
+// rasterize returns the coverage of a run drawn at (x, y).
+func (e *dwrite) rasterize(run *dwGlyphRun, x, y float32, mode, gridFit uintptr, subpixel bool) bitmap {
+	a, r, ok := e.analyzeAs(run, x, y, mode, gridFit, subpixel)
 	if !ok {
 		return bitmap{}
 	}
@@ -1802,13 +2086,13 @@ func (e *dwrite) hinted(f *Font, id uint32, scale, dx float32, subpixel, hint bo
 		if pix == nil {
 			return bitmap{}
 		}
-		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}.scaleCoverage(ratio)
+		return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: pix, subpixel: true}
 	}
 	alpha := e.alpha(a, r)
 	if alpha == nil {
 		return bitmap{}
 	}
-	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}.scaleCoverage(ratio)
+	return bitmap{left: int(r.left), top: int(r.top), w: w, h: h, pix: alpha}
 }
 
 // scaleCoverage resizes a mask around the glyph origin, counting the
@@ -2251,20 +2535,18 @@ func (e *dwrite) register(data []byte, family string) error {
 	return nil
 }
 
-// fontData keeps the data of the fonts engines register for the process,
-// as the app's fonts last, for their in-memory loaders to read in place:
-// without an owner, a loader copies the data, and each engine has a
-// loader of its own, as each Tester's has, so a font took its size again
-// in every Tester (#1902). The data stays where it is, pinned, and owner
-// is the IUnknown each loader holds while it reads it: a COM object of Go
-// whose methods are created once (callbacks are never freed), which counts
-// its references but never lets go of the data.
+// fontData is the owner of the data of the fonts engines register, for
+// their in-memory loaders to read in place: without an owner, a loader
+// copies the data, and each engine has a loader of its own, as each
+// Tester's has, so a font took its size again in every Tester (#1902).
+// The data stays where it is, pinned for the process (pinFontData), and
+// owner is the IUnknown each loader holds while it reads it: a COM object
+// of Go whose methods are created once (callbacks are never freed), which
+// counts its references but never lets go of the data.
 var fontData struct {
-	mu     sync.Mutex
-	pinner runtime.Pinner
-	pinned map[*byte]bool
-	vtbl   [3]uintptr
-	owner  fontOwner
+	mu    sync.Mutex
+	vtbl  [3]uintptr
+	owner fontOwner
 }
 
 type fontOwner struct {
@@ -2275,20 +2557,16 @@ type fontOwner struct {
 // keepFontData pins data for the process and returns the owner of it to
 // give DirectWrite.
 func keepFontData(data []byte) uintptr {
+	pinFontData(data)
 	fontData.mu.Lock()
 	defer fontData.mu.Unlock()
-	if fontData.pinned == nil {
-		fontData.pinned = map[*byte]bool{}
+	if fontData.owner.vtbl == nil {
 		fontData.vtbl = [3]uintptr{
 			syscall.NewCallback(fontOwnerQueryInterface),
 			syscall.NewCallback(fontOwnerAddRef),
 			syscall.NewCallback(fontOwnerRelease),
 		}
 		fontData.owner.vtbl = &fontData.vtbl
-	}
-	if p := &data[0]; !fontData.pinned[p] {
-		fontData.pinner.Pin(p)
-		fontData.pinned[p] = true
 	}
 	return uintptr(unsafe.Pointer(&fontData.owner))
 }
@@ -2575,6 +2853,12 @@ func (e *dwrite) forgetFonts() {
 	clear(e.ascii)
 	clear(e.wholes)
 	clear(e.wrapFonts)
+	for face, plain := range e.plain {
+		release(face)
+		release(plain)
+	}
+	clear(e.plain)
+	e.dropShapingBufs(true)
 	e.dropScratch()
 }
 

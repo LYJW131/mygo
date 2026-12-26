@@ -5,6 +5,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/egoist/mygo/internal/rope"
 )
 
 // lineSpanOf returns the lines a selection covers: a selection ending at
@@ -167,38 +169,37 @@ func (ed *editor) moveLines(dir int) bool {
 func (ed *editor) duplicateLines(up bool) bool {
 	r := &ed.view.text
 	spans := ed.selLines()
-	var edits []Edit
+	edits := make([]Edit, 0, len(spans))
 	for _, sp := range spans {
-		at := r.LineEnd(sp.to)
-		edits = append(edits, Edit{Start: at, End: at, Text: "\n" + r.Slice(r.LineStart(sp.from), at)})
+		from, at := r.LineStart(sp.from), r.LineEnd(sp.to)
+		copied := "\n"
+		if from < at {
+			var b strings.Builder
+			b.Grow(at - from + 1)
+			b.WriteByte('\n')
+			rope.Read(r.Root(), from, at, &b)
+			copied = b.String()
+		}
+		edits = append(edits, Edit{Start: at, End: at, Text: copied})
 	}
 	sels := slices.Clone(ed.sels)
-	return ed.apply(edits, editOther, func(move func(int, bias) int) []sel {
-		for i := range sels {
-			s := &sels[i]
-			// A selection of the lines copied goes with the copy below
-			// them, or stays above it; the others move with the text.
-			a, _ := ed.lineSpanOf(*s)
-			in := -1
-			for k, sp := range spans {
-				if a >= sp.from && a <= sp.to {
-					in = k
-				}
-			}
-			if in < 0 {
-				s.anchor, s.head = move(s.anchor, biasLeft), move(s.head, biasLeft)
-				continue
-			}
+	return ed.apply(edits, editOther, func(_ func(int, bias) int) []sel {
+		// Each ordered selection starts in one of the merged spans,
+		// at or before the insertion at its end. The buffer stores LF
+		// text, so a selection shifts by preceding copies' lengths,
+		// and its own when duplicating down.
+		i, shift := 0, 0
+		for _, e := range edits {
+			by := shift
+			shift += len(e.Text)
 			if !up {
-				sp := spans[in]
-				by := r.LineEnd(sp.to) - r.LineStart(sp.from) + 1
-				// Moved by the copies of the spans above, and its own.
-				before := move(r.LineStart(sp.from), biasLeft) - r.LineStart(sp.from)
-				s.anchor, s.head = s.anchor+before+by, s.head+before+by
-				continue
+				by = shift
 			}
-			before := move(r.LineStart(spans[in].from), biasLeft) - r.LineStart(spans[in].from)
-			s.anchor, s.head = s.anchor+before, s.head+before
+			for i < len(sels) && sels[i].start() <= e.Start {
+				sels[i].anchor += by
+				sels[i].head += by
+				i++
+			}
 		}
 		return sels
 	})
@@ -464,6 +465,9 @@ func (ed *editor) manipulateLines(cmd Command) bool {
 	r := &ed.view.text
 	spans := ed.selLines()
 	if len(spans) == 1 && spans[0].from == spans[0].to {
+		if len(ed.sels) != 1 || !ed.sels[0].empty() {
+			return false
+		}
 		spans = []lineSpan{{0, r.LineCount() - 1}}
 	}
 	var edits []Edit

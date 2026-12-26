@@ -53,7 +53,7 @@ void main() {
 	float aa = transformedAA();
 	float cov = glyph && aa < 0.5 ? 1.0 : localCoverage(p, vRect, glyph ? vec4(0.0) : vRadii, aa, fr);
 	if (glyph) {
-		cov *= textCoverage(sampleLocal(uMask, vPoint.zw, vWidths, aa).r, unpremul(c), vInner.x, vInner.y, vRadii);
+		cov *= textCoverage(sampleLocal(uMask, textureSize(uMask, 0), vPoint.zw, vWidths, aa).r, unpremul(c), vInner.x, vInner.y, vRadii);
 	}
 	fragColor = c * (cov * clipCoverage() * vOpacity);
 #ifdef DUAL

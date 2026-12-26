@@ -197,7 +197,7 @@ ui.For(files, fileKey, func(f *File) {
 
 分组状态的开销与元素自身的状态相同：不运行绑定，分组状态变化时只重新解析其内部带分组样式的元素的样式，每个分组在这些元素挂载、移动和卸载时维护它们的列表。参见[样式改动的开销](performance.md#样式改动的开销)。优先使用它们，而不是 `OnHover` 加信号和样式函数，后者每次变化都运行一个绑定并构建一整个样式。
 
-内置控件在你的样式之下设置自己的基础样式，因此 `ui.Button("Save").Style(pill)` 会合并到按钮的默认样式之上。编写自己的可复用组件时，用 `Element.BaseStyle` 设置默认样式，让调用者可以用 `Element.Style` 覆盖它们。
+内置控件在你的样式之下设置自己的基础样式，因此 `ui.Button("Save").Style(pill)` 会合并到按钮的默认样式之上。你设置的宽度或高度会取代控件在该方向上自己的最大值，例如 `ui.Dialog` 面板的 560 DIP，除非它是按内容确定的尺寸（`Auto`、`MinContent`、`MaxContent`、`Fit`）；你自己设置的最大值仍然有效。编写自己的可复用组件时，用 `Element.BaseStyle` 设置默认样式，让调用者可以用 `Element.Style` 覆盖它们。
 
 状态的样式也逐个属性合并，你的在控件的之上。`ui.Link` 悬停时带下划线；给它一个悬停颜色，下划线仍然保留：
 
@@ -234,7 +234,7 @@ ui.Row().Style(row, s.When(func() bool { return picked.Get() == id }, selected))
 
 ### 主题令牌和自适应颜色对
 
-- **`s.Palette`** 指代当前主题的 20 种颜色：`Background`、`Surface`、`SurfaceHover`、`SurfacePressed`、`Border`、`Text`、`TextMuted`、`Accent`、`AccentHover`、`AccentPressed`、`AccentText`、`Danger`、`Warning`、`Success`、`Selection`、`Focus`、`Scrollbar`、`BorderStrong`，以及 `Inverse` 和 `InverseText`：反转的主题，浅色主题中为深色，深色主题中为浅色，让工具提示和 toast 从下面的内容中突出。
+- **`s.Palette`** 指代当前主题的 22 种颜色：`Background`、`Surface`、`SurfaceHover`、`SurfacePressed`、`Border`、`Text`、`TextMuted`、`Accent`、`AccentHover`、`AccentPressed`、`AccentText`、`Danger`、`Warning`、`Success`、`Selection`、`Focus`、`Scrollbar`、`BorderStrong`、`Inverse` 和 `InverseText`（反转的主题，浅色主题中为深色，深色主题中为浅色，让工具提示和 toast 从下面的内容中突出），以及 `MenuHighlight` 和 `MenuHighlightText`（在窗口中绘制的菜单、选择器和组合框中高亮项的颜色，主题未设置时使用强调色）。
 - **`s.LightDark(light, dark)`** 创建一个自适应颜色，在绘制时于浅色主题中解析为 `light`，在深色主题中解析为 `dark`，无需绑定（作为包变量只定义一次；最多追踪 224 个不同的颜色对）：
 
 ```go

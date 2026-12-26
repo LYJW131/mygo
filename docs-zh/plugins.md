@@ -21,6 +21,7 @@
 - [音频录制采集](plugins/audiocapture.md)：零 cgo 麦克风与系统内录（Loopback）插件，提供实时 PCM 流、抗混叠重采样、无锁电平表与波形峰值、VAD 语音活动检测及流式 WAV 录制，支持 Go、原生 UI 与 WebView 页面（`@mygo-plugins/audiocapture`）。
 - 偏好设置（`plugins/preferences`）：应用在多次运行之间保留的少量值，做法同 UserDefaults 和 SharedPreferences，存在应用数据目录中的一个 JSON 文件里。`Set` 或 `Delete` 无法写入文件时返回错误，不做任何改动。完全用 Go 实现。
 - 相机（`plugins/camera`）：在手机上，原生 UI 中相机的实时预览、拍照，以及识别看到的二维码（[手机](mobile/plugins.md)）。`camera.ReadCodes` 识别一张图片字节中的二维码，例如截图、粘贴或选取的图片，在 macOS 上和 iOS 一样用 Vision，Android 上用 ZXing；在 Windows、Linux 和浏览器中目前返回 `errors.ErrUnsupported`。它会等待系统的识别器：不要在主 goroutine 上调用。
+- [屏幕捕获](plugins/screencapture.md)：为显示器和窗口截图，也能把它们录制成一帧帧图像，分别使用 ScreenCaptureKit、Windows.Graphics.Capture 和 PipeWire。完全用 Go 实现。
 
 ## 使用插件
 

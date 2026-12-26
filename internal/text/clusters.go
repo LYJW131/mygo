@@ -21,6 +21,7 @@ import (
 // text stack's engine embeds it, and gives it its fonts and measures.
 type clusterEngine struct {
 	shapeScratch
+	clusterScratch
 	host clusterHost
 	// emoji are the twins of fonts that draw emoji, unshaded: emoji
 	// keep their colors whatever the text's.
@@ -30,11 +31,13 @@ type clusterEngine struct {
 	glyphs *glyphTexts
 	// words caches the pen positions of the clusters of words.
 	words map[wordKey][]float32
-	seg   segmenter.Segmenter
-	para  bidi.Paragraph
+}
 
-	// Used only during shape. A layout takes its lines, runs and glyphs
-	// from shapeScratch, just like the native engines.
+// Unlike shapeScratch, which holds the lines of a whole layout,
+// clusterScratch is free to reuse as soon as shape returns.
+type clusterScratch struct {
+	seg            segmenter.Segmenter
+	para           bidi.Paragraph
 	clusters       []cluster
 	bounds, breaks []int
 	fontAt         []uint8
@@ -125,7 +128,7 @@ func (e *clusterEngine) init(host clusterHost) {
 // that layouts keep still hold.
 func (e *clusterEngine) forgetGlyphs() {
 	e.dropScratch()
-	e.clusters, e.bounds, e.breaks, e.fontAt, e.levels = nil, nil, nil, nil, nil
+	e.clusterScratch = clusterScratch{}
 	clear(e.emoji)
 	clear(e.words)
 	e.glyphs = newGlyphTexts()
@@ -441,6 +444,7 @@ func (e *clusterEngine) shape(text []rune, style Style, spans []Span, width floa
 		sl := shapedLine{start: cs[0].start, end: cs[len(cs)-1].end}
 		runMark := len(e.runs)
 		visual := reorder(cs, rtl)
+		room := glyphs[ln[0]:ln[1]]
 		x := float32(0)
 		for k := 0; k < len(visual); {
 			c := visual[k]
@@ -449,30 +453,26 @@ func (e *clusterEngine) shape(text []rune, style Style, spans []Span, width floa
 			for k < len(visual) && visual[k].font == c.font && visual[k].level%2 == c.level%2 {
 				v := visual[k]
 				r.start, r.end = min(r.start, v.start), max(r.end, v.end)
-				glyphs[k] = Glyph{Font: v.font, ID: e.drawnGlyph(text, v), X: x, Advance: v.advance, Cluster: v.start, RTL: v.level%2 == 1}
+				room[k] = Glyph{Font: v.font, ID: e.drawnGlyph(text, v), X: x, Advance: v.advance, Cluster: v.start, RTL: v.level%2 == 1}
 				x += v.advance
 				k++
 			}
-			r.glyphs = glyphs[first:k:k]
+			r.glyphs = room[first:k:k]
 			sl.runs = e.addRun(runMark, r)
 		}
-		glyphs = glyphs[len(visual):]
 		out = e.addLine(mark, sl)
 	}
-	// Do not keep the strings and fonts, or grow the scratch forever
-	// after measuring an unusually long paragraph.
-	if cap(clusters) <= maxScratch {
-		clear(clusters)
-		e.clusters = clusters[:0]
+	// Drop oversized scratch buffers after shaping a long paragraph so
+	// clusterEngine's own reusable slices stay bounded by maxScratch; even
+	// a single cluster may have taken many runes to segment.
+	if max(len(text), cap(clusters), cap(bounds), cap(breaks), cap(e.fontAt), cap(e.levels)) > maxScratch {
+		e.clusterScratch = clusterScratch{}
 	} else {
-		// A prefix may still live in the old backing array after growth.
-		e.clusters = nil
+		clear(clusters) // fonts and strings
+		e.clusters, e.bounds, e.breaks = clusters[:0], bounds[:0], breaks[:0]
 	}
-	if cap(bounds) <= maxScratch {
-		e.bounds = bounds[:0]
-	}
-	if cap(breaks) <= maxScratch {
-		e.breaks = breaks[:0]
+	if max(cap(e.shapeScratch.glyphs), cap(e.runs), cap(e.lines)) > maxScratch {
+		e.dropScratch()
 	}
 	return out
 }

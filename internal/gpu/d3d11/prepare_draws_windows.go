@@ -22,7 +22,7 @@ func prepareDraws(r *Renderer) {
 	// Ignore a normal startup, even when its swap chain costs a refresh or
 	// two. A first frame that outlasts the whole display wait is where a
 	// driver's pipeline cache may be cold. Only one window can claim it.
-	if r.dev == nil || r.dev.lease == nil || (time.Since(r.resizedAt) <= maxRefresh && !effects.cold.Load()) {
+	if r.dev == nil || r.dev.lease == nil || (time.Since(r.resizedAt) <= 4*minRefresh && !effects.cold.Load()) {
 		return
 	}
 	batches := r.missingPipelines(scene.EarlyEffects())

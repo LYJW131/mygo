@@ -82,6 +82,125 @@ func TestMouseMenuButtonOpensOnPress(t *testing.T) {
 	}
 }
 
+// baseTriggers shows a select's trigger, "Size", and a menu button,
+// "Actions", both without a look, among the rows of a ScrollView.
+func baseTriggers(size *Signal[string], sizes, actions *Signal[bool], did *int) (*Tester, *Element) {
+	var sv Element
+	tt := NewTester(func() {
+		sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+			rows := func(n int) {
+				for range n {
+					Box().Style(style.Height(50), style.NoShrink(true), style.Width(style.Fill))
+				}
+			}
+			rows(3)
+			s := SelectBaseOpen(size, sizes)
+			s.Trigger.Label("Size").Style(style.Height(50), style.NoShrink(true), style.Width(style.Fill))
+			s.Popup(func(Element) {
+				for _, v := range []string{"S", "M"} {
+					s.Item(v).Label("Size "+v).Style(style.Height(40), style.Width(120))
+				}
+			})
+			m := MenuBase(actions)
+			m.Trigger.Label("Actions").Style(style.Height(50), style.NoShrink(true), style.Width(style.Fill))
+			m.Popup(func(Element) {
+				m.Item().Label("Delete").Style(style.Height(40), style.Width(120)).OnClick(func() { *did++ })
+			})
+			rows(30)
+		})
+	}, 200, 400)
+	return tt, &sv
+}
+
+// A finger taps the trigger of a select or of a menu without a look, as
+// it does a menu button: the popup opens as the finger lifts within the
+// slop, not as it goes down, a second tap closes it, a tap on an item
+// chooses it, and a swipe that starts on the trigger scrolls what is
+// around it and opens nothing.
+func TestTouchBaseTriggerOpensOnTap(t *testing.T) {
+	for _, name := range []string{"Size", "Actions"} {
+		t.Run(name, func(t *testing.T) {
+			size, sizes, actions, did := NewSignal("S"), NewSignal(false), NewSignal(false), 0
+			tt, sv := baseTriggers(size, sizes, actions, &did)
+			open, item := sizes, "Size M"
+			if name == "Actions" {
+				open, item = actions, "Delete"
+			}
+			tt.Frame()
+			btn, _ := tt.Find(name)
+			at := btn.Center()
+			tap := func(p Point) {
+				tt.FingerDown(p)
+				tt.Advance(16 * time.Millisecond)
+				tt.FingerUp(p)
+				tt.Advance(16 * time.Millisecond)
+			}
+
+			// Held past the press delay: nothing opens yet.
+			tt.FingerDown(at)
+			tt.Advance(200 * time.Millisecond)
+			if open.Peek() {
+				t.Fatal("the popup opened as the finger went down")
+			}
+			tt.FingerUp(at)
+			tt.Advance(16 * time.Millisecond)
+			if !open.Peek() {
+				t.Fatal("a tap did not open the popup")
+			}
+			tt.Advance(time.Second)
+			if tap(at); open.Peek() {
+				t.Fatal("a second tap did not close the popup")
+			}
+			tt.Advance(time.Second)
+			tap(at)
+			b, ok := tt.Find(item)
+			if !ok {
+				t.Fatalf("no item %q in the popup", item)
+			}
+			tap(b.Center())
+			if open.Peek() || name == "Size" && size.Peek() != "M" || name == "Actions" && did != 1 {
+				t.Fatalf("a tap on %q: open %v, size %q, %d clicks", item, open.Peek(), size.Peek(), did)
+			}
+			tt.Advance(time.Second)
+
+			// A swipe from it, slow to start, scrolls and opens nothing.
+			tt.FingerDown(at)
+			tt.Advance(150 * time.Millisecond)
+			for i := 1; i <= 10; i++ {
+				tt.Advance(16 * time.Millisecond)
+				tt.FingerMove(Point{at.X, at.Y - float32(i)*10})
+			}
+			tt.FingerUp(Point{at.X, at.Y - 100})
+			tt.Advance(16 * time.Millisecond)
+			if open.Peek() {
+				t.Error("a swipe from the trigger opened the popup")
+			}
+			if y, _ := scrollOf(tt, *sv); y <= 0 {
+				t.Errorf("a swipe from the trigger scrolled to %v", y)
+			}
+		})
+	}
+}
+
+func TestMouseBaseTriggerOpensOnPress(t *testing.T) {
+	size, sizes, actions, did := NewSignal("S"), NewSignal(false), NewSignal(false), 0
+	tt, _ := baseTriggers(size, sizes, actions, &did)
+	for _, name := range []string{"Size", "Actions"} {
+		open := sizes
+		if name == "Actions" {
+			open = actions
+		}
+		btn, _ := tt.Find(name)
+		tt.PressButton(btn.Center(), 0, 1)
+		if !open.Peek() {
+			t.Errorf("a mouse's press on %s did not open its popup", name)
+		}
+		tt.ReleaseButton(btn.Center(), 0)
+		open.Set(false)
+		tt.Frame()
+	}
+}
+
 // dragging reports whether a value is dragged in tt's window.
 func dragging(tt *Tester) bool {
 	d, _ := tt.e.gesture.(*dragger)

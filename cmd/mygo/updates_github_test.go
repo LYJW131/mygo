@@ -160,11 +160,13 @@ func TestWriteDeltasGitHub(t *testing.T) {
 			http.DefaultTransport = updateTestTransport(func(r *http.Request) (*http.Response, error) {
 				reqMu.Lock()
 				requests = append(requests, r.URL.String())
+				curAPIReads := apiReads
+				reqMu.Unlock()
 				status, body := http.StatusOK, manifest
 				switch {
 				case r.URL.Host == "api.github.com":
-					pageNumber := apiReads + 1
-					if prefix != "v" && apiReads > 0 {
+					pageNumber := curAPIReads + 1
+					if prefix != "v" && curAPIReads > 0 {
 						pageNumber-- // ResolveFeed already read the first page.
 					}
 					if r.URL.Path != "/repos/me/app/releases" || r.URL.Query().Get("per_page") != "100" || r.URL.Query().Get("page") != fmt.Sprint(pageNumber) || pageNumber > len(tc.pages) {
@@ -173,7 +175,9 @@ func TestWriteDeltasGitHub(t *testing.T) {
 						return nil, fmt.Errorf("unexpected API request: %s", r.URL)
 					}
 					body = []byte(tc.pages[pageNumber-1])
+					reqMu.Lock()
 					apiReads++
+					reqMu.Unlock()
 					if tc.apiStatus != 0 {
 						status = tc.apiStatus
 					}
@@ -216,7 +220,7 @@ func TestWriteDeltasGitHub(t *testing.T) {
 				c.Updates.GitHub, c.Updates.URL = "", "https://downloads.example.com/app"
 			}
 			stage := t.TempDir()
-			if _, err := writeArchive(c, stage, target, app(stage, c.Version)); err != nil {
+			if _, err := writeArchive(c, stage, target, app(stage, c.Version), ""); err != nil {
 				t.Fatal(err)
 			}
 			data, err := os.ReadFile(filepath.Join(stage, name))

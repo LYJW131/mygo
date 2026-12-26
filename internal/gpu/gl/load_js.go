@@ -7,7 +7,7 @@ import (
 	"syscall/js"
 	"unsafe"
 
-	"github.com/egoist/mygo/internal/media"
+	"github.com/egoist/mygo/internal/scene"
 )
 
 // Context is the WebGL 2 context of a canvas, which renderers draw with
@@ -411,16 +411,14 @@ func boolInt(b bool) int32 {
 }
 
 // uploadElement uploads the picture of the video element of a surface's
-// Native into the bound texture, GPU to GPU, reporting whether there was one.
-// Uses texImage2D rather than texSubImage2D because anamorphic videos (pasp)
-// report display videoWidth/videoHeight while WebGL uploads the coded frame
-// dimensions; texImage2D resizes the texture to the coded frame so the quad's
-// UV [0..1] covers the full image without a black border or GL_INVALID_VALUE.
+// Native into the bound texture, reporting whether there was one.
 func uploadElement(native uintptr) bool {
-	el := media.ElementOf(native)
+	el := scene.ElementOf(native)
 	if el.IsUndefined() || el.Get("readyState").Int() < 2 { // HAVE_CURRENT_DATA
 		return false
 	}
-	call("texImage2D", glTexture2D, 0, glRGBA, glRGBA, glUnsignedByte, el)
+	// Size the texture to the frame WebGL uploads. With non-square pixels
+	// its dimensions can differ from the element's videoWidth and videoHeight.
+	call("texImage2D", glTexture2D, 0, glRGBA8, glRGBA, glUnsignedByte, el)
 	return true
 }

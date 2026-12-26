@@ -38,7 +38,9 @@ func (el Element) Measure(fn func(maxW, maxH float32) (w, h float32)) Element {
 // its Measure function measures again. In a List, the list places its
 // rows again, and the rows below move if its height changed. An element
 // with a Placer places its children again, without laying out what is
-// around it: as it scrolls, or what it shows changes.
+// around it: as it scrolls, or what it shows changes. Sized by its
+// content, it is measured again when its ContentSize changed, and what
+// is around it lays out, in the same frame.
 func (el Element) Relayout() {
 	if id := el.node(); id != 0 {
 		e := el.c.e
@@ -480,10 +482,11 @@ const (
 // move: DX and DY.
 func (ev ScrollEvent) Distance() (dx, dy float32) { return ev.DX, ev.DY }
 
-// OnScroll runs fn as the wheel or a touchpad scrolls over the element or
-// what is inside it, before the scroll containers around it: fn reports
-// whether it took the scroll, which otherwise goes on to them. For a
-// widget that scrolls what it draws itself, as a terminal its scrollback.
+// OnScroll runs fn as the wheel, a touchpad or a finger scrolls over the
+// element or what is inside it, before the scroll containers around it:
+// fn reports whether it took the scroll, which otherwise goes on to them.
+// For a widget that scrolls what it draws itself, as a terminal its
+// scrollback.
 func (el Element) OnScroll(fn func(ScrollEvent) bool) Element {
 	if id := el.node(); id != 0 {
 		e := el.c.e
