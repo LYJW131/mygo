@@ -641,6 +641,11 @@ func (b *Backend) showNotification(n *platform.Notification) error {
 	if n.Subtitle != "" {
 		body = n.Subtitle + "\n" + body
 	}
+	if body == "" && title != "" {
+		// Shell_NotifyIconW treats NIF_INFO with an empty szInfo as a request
+		// to remove an active balloon rather than display one.
+		body, title = title, ""
+	}
 	copyUTF16(d.InfoTitle[:], title)
 	copyUTF16(d.Info[:], body)
 	d.InfoFlags = niifUser
