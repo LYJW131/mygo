@@ -439,7 +439,7 @@ func DateInput(date *Signal[time.Time]) Element {
 			return i18n.FormatDate(locale, d, i18n.DateOptions{Skeleton: "yMd"})
 		})
 	})
-	el := c.add(kindBox).baseStyle(dateLooks().dateInputStyle).Focusable().Role(RolePopUpButton)
+	el := c.add(kindBox).baseStyle(dateLooks().dateInputStyle).Focusable().Role(RolePopUpButton).control()
 	id := el.id
 	Effect(func() {
 		v := text.Get()

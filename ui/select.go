@@ -74,7 +74,7 @@ func selectNamed(selected *Signal[string], options func() []string, name func(st
 	c := cur()
 	e := c.e
 	sel := SelectBase(selected)
-	el := sel.Trigger.baseStyle(selectStyle())
+	el := sel.Trigger.baseStyle(selectStyle()).control()
 	id := el.id
 	shown := func(v string) string {
 		if name == nil {
@@ -174,7 +174,7 @@ func MultiSelect[V ListValue[string]](selected *Signal[[]string], options V) *Mu
 	c := cur()
 	e := c.e
 	sel := SelectBaseMultiple(selected)
-	el := sel.Trigger.baseStyle(selectStyle(), style.MaxWidth(280))
+	el := sel.Trigger.baseStyle(selectStyle(), style.MaxWidth(280)).control()
 	id := el.id
 	// The placeholder is the select's own, set as it is made.
 	m := &MultiSelectElement{Element: el, placeholder: NewSignal("").OwnedWrite()}

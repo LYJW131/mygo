@@ -298,10 +298,16 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 				an.Role, st = platformRole(an.Role, selected)
 				an.States = an.States&^(platform.AccessChecked|platform.AccessSelected) | st
 			}
-			if an.Role == platform.RoleMenuButton {
+			switch an.Role {
+			case platform.RoleMenuButton:
 				// It opens a menu as it is pressed (aria-haspopup="menu"),
 				// unless its widget or the app (HasPopup) says otherwise.
 				an.HasPopup = platform.PopupMenu
+			case platform.RolePopUpButton:
+				// It opens a list of options as it is pressed
+				// (aria-haspopup="listbox"), unless its widget or the app
+				// (HasPopup) says otherwise.
+				an.HasPopup = platform.PopupListBox
 			}
 			if x != nil {
 				if d, ok := x.widget.(accessDescriber); ok {
@@ -364,6 +370,15 @@ func (e *engine) accessTreeIn(t *platform.AccessTree, tell bool) {
 			// presentational: it reads alone, named by what is inside it.
 			if leaf = n.kind != kindText && presentational(an.Role); leaf && an.Label == "" {
 				an.Label = e.innerText(id)
+			} else if leaf && an.Role == platform.RolePopUpButton && an.Value == "" &&
+				(x == nil || !x.control && !propsHasValue(x.props)) {
+				// A custom pop-up button (such as SelectBase) named with Label
+				// shows its choice inside its children: expose that text as
+				// Value unless the control manages Value itself or it only
+				// repeats Label.
+				if v := e.innerText(id); v != "" && v != an.Label {
+					an.Value = v
+				}
 			} else if an.Label == "" && n.kind != kindText && namedByContent(an.Role) {
 				// Rows, items, headers, headings, links and statuses are
 				// named by their content too, and show what is inside
@@ -772,6 +787,14 @@ func propsSay(p propsTeller) bool {
 		return a.on != 0 || a.has != 0
 	}
 	return p != nil
+}
+
+// propsHasValue reports whether p explicitly set an accessible Value.
+func propsHasValue(p propsTeller) bool {
+	if a, ok := p.(*accessProps); ok {
+		return a.has&propValue != 0
+	}
+	return false
 }
 
 // readText returns what assistive technology reads of text id: its

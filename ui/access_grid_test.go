@@ -150,3 +150,81 @@ func TestMenuButtonHasPopup(t *testing.T) {
 		t.Errorf("View with its menu open: %+v", info)
 	}
 }
+
+// Pop-up buttons (Select, MultiSelect, SelectBase, and custom RolePopUpButton)
+// tell assistive technology PopupListBox by default, with explicit HasPopup
+// winning over it. A SelectBase named with Label and no explicit Value exposes
+// its child text as Value (unless it repeats Label or Value("") was set).
+func TestPopUpButtonHasPopupAndValue(t *testing.T) {
+	plan := NewSignal("Pro")
+	quality := NewSignal("Lossless")
+	tags := NewSignalFunc([]string{"Bug"}, func(a, b []string) bool {
+		if len(a) != len(b) {
+			return false
+		}
+		for i := range a {
+			if a[i] != b[i] {
+				return false
+			}
+		}
+		return true
+	})
+	open := NewSignal(false)
+	emptyRange := NewSignal(DateRange{})
+	tt := NewTester(func() {
+		Column().Style(style.Padding(20), style.Gap(10), style.Align(style.Start)).Children(func() {
+			Select(plan, []string{"Free", "Pro"}).Label("Plan")
+			MultiSelect(tags, []string{"Bug", "Docs"}).Label("Tags")
+
+			sb := SelectBaseOpen(quality, open)
+			sb.Trigger.Label("Quality").Style(style.Padding(4)).Children(func() { Text(quality) })
+			sb.Popup(func(Element) {
+				for _, v := range []string{"Lossless", "Atmos"} {
+					sb.Item(v).Label(v).Children(func() { Text(v) })
+				}
+			})
+
+			same := SelectBase(NewSignal("Size"))
+			same.Trigger.Label("Size").Style(style.Padding(4)).Children(func() { Text("Size") })
+
+			explicit := SelectBase(NewSignal("x"))
+			explicit.Trigger.Label("Format").Value("ALAC").HasPopup(PopupDialog).Style(style.Padding(4)).Children(func() { Text("Ignored") })
+
+			cleared := SelectBase(NewSignal("x"))
+			cleared.Trigger.Label("Cleared").Value("").HasPopup(PopupNone).Style(style.Padding(4)).Children(func() { Text("Placeholder") })
+
+			Field("Orders", func() { DateRangeInput(emptyRange) })
+		})
+	}, 400, 600)
+	tt.UseScreenReader()
+
+	for name, want := range map[string]struct {
+		popup Popup
+		value string
+	}{
+		"Plan":    {PopupListBox, "Pro"},
+		"Tags":    {PopupListBox, "Bug"},
+		"Quality": {PopupListBox, "Lossless"},
+		"Size":    {PopupListBox, ""},
+		"Format":  {PopupDialog, "ALAC"},
+		"Cleared": {PopupNone, ""},
+		"Orders":  {PopupListBox, ""},
+	} {
+		info, ok := tt.AccessByRole(RolePopUpButton, name)
+		if !ok {
+			t.Errorf("no pop-up button %q", name)
+			continue
+		}
+		if info.HasPopup != want.popup || info.Value != want.value {
+			t.Errorf("%q: HasPopup=%v Value=%q, want HasPopup=%v Value=%q", name, info.HasPopup, info.Value, want.popup, want.value)
+		}
+	}
+
+	// Updating the child text of SelectBase updates its accessible Value even
+	// with incremental access-tree reuse active.
+	quality.Set("Atmos")
+	tt.Frame()
+	if info, ok := tt.AccessByRole(RolePopUpButton, "Quality"); !ok || info.Value != "Atmos" || info.HasPopup != PopupListBox {
+		t.Errorf("Quality after update: %+v (%v)", info, ok)
+	}
+}
