@@ -1360,6 +1360,43 @@ func (w *window) DroppedFiles() []string {
 	return paths
 }
 
+// primaryWorkArea returns the primary display's work area; replaced in tests.
+var primaryWorkArea = func() platform.Rect {
+	return platform.PrimaryWorkArea(screen{}.Displays())
+}
+
+// centeredInWorkArea returns the top-left origin that centers a frame of
+// size b inside area. Unless unbound lifted GTK 4's compute-size work-area
+// clamp, an oversized window will be clamped to area (subject to its
+// minimum size) before it maps; compute the centered origin from that
+// effective size and keep the origin inside area so the window never maps
+// with its top-left corner off-screen.
+func centeredInWorkArea(b, area platform.Rect, minW, minH int32, f extents, unbound bool) (x, y int) {
+	w, h := b.Width, b.Height
+	if !unbound && area.Width > 0 && area.Height > 0 {
+		minFrameW, minFrameH := 0, 0
+		if minW > 0 {
+			minFrameW = int(minW + f.left + f.right)
+		}
+		if minH > 0 {
+			minFrameH = int(minH + f.top + f.bottom)
+		}
+		if w > area.Width {
+			w = min(w, max(area.Width, minFrameW))
+		}
+		if h > area.Height {
+			h = min(h, max(area.Height, minFrameH))
+		}
+	}
+	x = area.X + (area.Width-w)/2
+	y = area.Y + (area.Height-h)/2
+	if !unbound && area.Width > 0 && area.Height > 0 {
+		x = max(x, area.X)
+		y = max(y, area.Y)
+	}
+	return x, y
+}
+
 // Center centers the window in the primary display's work area on X11.
 // Wayland compositors place windows themselves.
 func (w *window) Center() {
@@ -1371,8 +1408,9 @@ func (w *window) Center() {
 		return
 	}
 	b := w.Bounds()
-	area := platform.PrimaryWorkArea(screen{}.Displays())
-	x, y := area.X+(area.Width-b.Width)/2, area.Y+(area.Height-b.Height)/2
+	area := primaryWorkArea()
+	minW, minH, _, _ := w.limits()
+	x, y := centeredInWorkArea(b, area, minW, minH, w.frameExtents(), unboundSizesEnabled())
 	w.x, w.y = int32(x), int32(y)
 	if w.requested != nil {
 		// Bounds that GTK has not confirmed yet move with it.
