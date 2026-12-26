@@ -309,7 +309,7 @@ func TooltipBase[V StringValue](anchor Element, text V, fn func(tip Element)) {
 
 // newTips has the window show tooltips.
 func newTips(c *Context) *tipState {
-	t := &tipState{e: c.e, c: c, link: -1, waitLink: -1}
+	t := &tipState{e: c.e, c: c, hoverLink: -1, focusLink: -1, link: -1, waitLink: -1}
 	t.l = layer{flags: layerNoInput | layerEscape, place: tipPlacement}
 	t.l.dismiss = func() {
 		if t.shown == 0 {
@@ -328,9 +328,12 @@ type tipState struct {
 	e *engine
 	c *Context
 	// hover is the innermost element with a tip under the pointer, focus
-	// the one with the keyboard focus, and since when.
-	hover, focus           nodeID
-	hoverSince, focusSince time.Time
+	// the one with the keyboard focus, with their RichText link runs (-1
+	// for the element's own) and monotonic sequence numbers when each
+	// changed.
+	hover, focus            nodeID
+	hoverLink, focusLink    int
+	seq, hoverSeq, focusSeq uint64
 	// shown is the element whose tip shows, waiting the one whose tip
 	// shows once the delay is over, and dismissed one whose tip a press
 	// or Escape hid, until the pointer and the focus leave it.
@@ -421,11 +424,13 @@ func (t *tipState) update() {
 	if ok, k := t.tipped(e.focused, true); ok && e.focusVisible && e.n(e.focused).flags&flagDisabled == 0 {
 		focus, focusLink = e.focused, k
 	}
-	if hover != t.hover {
-		t.hover, t.hoverSince = hover, now
+	if hover != t.hover || hover != 0 && hoverLink != t.hoverLink {
+		t.seq++
+		t.hover, t.hoverLink, t.hoverSeq = hover, hoverLink, t.seq
 	}
-	if focus != t.focus {
-		t.focus, t.focusSince = focus, now
+	if focus != t.focus || focus != 0 && focusLink != t.focusLink {
+		t.seq++
+		t.focus, t.focusLink, t.focusSeq = focus, focusLink, t.seq
 	}
 	if t.quietFocus != 0 && t.quietFocus != e.focused {
 		t.quietFocus = 0
@@ -453,7 +458,7 @@ func (t *tipState) update() {
 	link := -1
 	now0 := false
 	switch {
-	case focus != 0 && (hover == 0 || !t.focusSince.Before(t.hoverSince)):
+	case focus != 0 && (hover == 0 || t.focusSeq > t.hoverSeq):
 		want, link, now0 = focus, focusLink, true
 	case hover != 0:
 		want, link = hover, hoverLink
@@ -462,9 +467,16 @@ func (t *tipState) update() {
 	if pointer && !t.inMenuLayer(want) && (t.muted || t.menuOpen()) {
 		want, link = 0, -1
 	}
-	// Nothing changed, unless a tip waits that is no longer wanted, as
-	// the pointer left its element before the delay was over.
-	if want == t.shown && link == t.link && t.waiting == 0 || want != 0 && want == t.waiting && link == t.waitLink {
+	// Nothing changed, unless the trigger source (pointer hover vs keyboard
+	// focus) changed for the shown tip or a tip waits that is no longer
+	// wanted, as the pointer left its element before the delay was over.
+	if want == t.shown && link == t.link && t.waiting == 0 {
+		if want != 0 {
+			t.l.flags = t.wantFlags(pointer)
+		}
+		return
+	}
+	if want != 0 && want == t.waiting && link == t.waitLink && pointer {
 		return
 	}
 	shown := t.shown
@@ -580,6 +592,16 @@ func (t *tipState) suppressFocus(id nodeID) {
 	}
 }
 
+// wantFlags returns the layer flags for a tooltip shown by pointer hover
+// or keyboard focus. Hover tooltips always take Escape (WCAG 1.4.13);
+// focus tooltips yield Escape to a closable overlay or modal underneath.
+func (t *tipState) wantFlags(pointer bool) layerFlags {
+	if !pointer && t.escapeUnder() {
+		return layerNoInput
+	}
+	return layerNoInput | layerEscape
+}
+
 // escapeUnder reports whether another layer at or above the topmost modal
 // handles Escape (via layerEscape or OverlayShortcut), so a focus-triggered
 // tooltip does not swallow Escape meant for that dialog or overlay.
@@ -595,7 +617,13 @@ func (t *tipState) escapeUnder() bool {
 			return true
 		}
 	}
-	return e.overlayTakes(KeyEscape)
+	// Exclude t.l's own layerEscape while querying overlayTakes: overlayFor
+	// raises its floor to the topmost layerEscape layer.
+	saved := t.l.flags
+	t.l.flags &^= layerEscape
+	takes := e.overlayTakes(KeyEscape)
+	t.l.flags = saved
+	return takes
 }
 
 // escaped dismisses a focus tooltip that yielded Escape to an overlay
@@ -670,11 +698,7 @@ func (t *tipState) show(id nodeID, link int, pointer bool) {
 	} else {
 		t.text.Set(e.fullText(id))
 	}
-	flags := layerNoInput | layerEscape
-	if !pointer && t.escapeUnder() {
-		flags = layerNoInput
-	}
-	t.l.flags = flags
+	t.l.flags = t.wantFlags(pointer)
 	c := t.c
 	c.pushLayer(&t.l, func(tip Element) {
 		if look != nil {

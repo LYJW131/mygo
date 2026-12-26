@@ -303,3 +303,166 @@ func TestDialogTooltipHoverEscapeAndTabNavigation(t *testing.T) {
 		}
 	})
 }
+
+// TestDialogTooltipSourceSwitchingUpdatesEscape verifies that switching the
+// active tooltip trigger source on the same button inside a modal (Dialog or
+// Overlay().Modal().OverlayShortcut(KeyEscape)) always updates layerEscape:
+//   - Tab focus -> hover same button: first Escape dismisses the hover
+//     tooltip only (WCAG 1.4.13) without closing the modal; second Escape
+//     closes the modal.
+//   - Tab focus -> hover same button -> pointer leaves: back to focus-only
+//     tooltip, so first Escape closes the modal immediately.
+//   - Hover -> Tab focus same button -> pointer leaves: layerEscape is
+//     cleared, so first Escape closes the modal immediately.
+//   - Hover -> Tab focus same button (pointer still resting): focus is the
+//     newer trigger, so first Escape closes the modal immediately.
+//   - Hover (still waiting delay) -> Tab focus same button: focus promotes
+//     the waiting tip immediately with focus flags, so first Escape closes
+//     the modal immediately even after the hover delay elapses.
+func TestDialogTooltipSourceSwitchingUpdatesEscape(t *testing.T) {
+	newModal := func(kind string) (*Tester, *Signal[bool]) {
+		open := NewSignal(false)
+		tt := NewTester(func() {
+			Column().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
+				Button("Open").OnClick(func() { open.Set(true) })
+			})
+			body := func() {
+				Button("Close").Tooltip("Close dialog").OnClick(func() { open.Set(false) })
+				Button("Save").Tooltip("Save draft")
+			}
+			if kind == "dialog" {
+				Dialog(open, func(panel Element) { body() })
+			} else {
+				Show(open, func() {
+					Overlay(func() {
+						Column().Modal().OverlayShortcut(0, KeyEscape, func() { open.Set(false) }).Children(body)
+					})
+				})
+			}
+		}, 480, 360)
+		tt.Key(0, KeyTab)
+		tt.Key(0, KeyEnter)
+		tt.Frame()
+		if !open.Peek() {
+			t.Fatalf("%s: modal did not open", kind)
+		}
+		return tt, open
+	}
+
+	for _, kind := range []string{"dialog", "modal_overlay_shortcut"} {
+		t.Run(kind+"/focus_then_hover_same_button", func(t *testing.T) {
+			tt, open := newModal(kind)
+			// Tab to Save -> focus tooltip shown without layerEscape.
+			tt.Key(0, KeyTab)
+			if !tt.HasText("Save draft") {
+				t.Fatalf("focus tooltip did not show on Save; texts=%q", tt.Texts())
+			}
+			// Hover the same button (even on the same clock tick!) -> switches to pointer trigger.
+			if err := tt.Hover("Save"); err != nil {
+				t.Fatal(err)
+			}
+			if !tt.HasText("Save draft") {
+				t.Fatal("tooltip disappeared on hover")
+			}
+			// First Escape dismisses the hover tooltip without closing the modal.
+			tt.Key(0, KeyEscape)
+			tt.Frame()
+			if tt.HasText("Save draft") {
+				t.Fatal("first Escape did not dismiss hover tooltip")
+			}
+			if !open.Peek() {
+				t.Fatal("first Escape closed modal instead of dismissing hover tooltip")
+			}
+			// Second Escape closes the modal.
+			tt.Key(0, KeyEscape)
+			tt.Frame()
+			if open.Peek() {
+				t.Fatal("second Escape did not close modal")
+			}
+		})
+
+		t.Run(kind+"/focus_then_hover_then_leave_same_button", func(t *testing.T) {
+			tt, open := newModal(kind)
+			tt.Key(0, KeyTab)
+			if err := tt.Hover("Save"); err != nil {
+				t.Fatal(err)
+			}
+			// Move pointer off Save to empty space while Save still holds focus -> back to focus trigger.
+			tt.MoveTo(Point{470, 350})
+			if !tt.HasText("Save draft") {
+				t.Fatal("focus tooltip did not remain visible after pointer left")
+			}
+			// First Escape closes the modal immediately.
+			tt.Key(0, KeyEscape)
+			tt.Frame()
+			if open.Peek() {
+				t.Fatal("first Escape was swallowed after pointer left focused button")
+			}
+		})
+
+		t.Run(kind+"/hover_then_focus_then_leave_same_button", func(t *testing.T) {
+			tt, open := newModal(kind)
+			// Hover Save and wait for hover tooltip (with layerEscape).
+			if err := tt.Hover("Save"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if !tt.HasText("Save draft") {
+				t.Fatalf("hover tooltip did not show; texts=%q", tt.Texts())
+			}
+			// Tab onto Save, then move pointer to empty space -> focus-only tooltip.
+			tt.Key(0, KeyTab)
+			tt.MoveTo(Point{470, 350})
+			if !tt.HasText("Save draft") {
+				t.Fatal("focus tooltip disappeared after leaving hovered+focused button")
+			}
+			// First Escape must close the modal immediately, not be swallowed by stale layerEscape.
+			tt.Key(0, KeyEscape)
+			tt.Frame()
+			if open.Peek() {
+				t.Fatal("first Escape was swallowed by stale layerEscape after hover->focus->leave")
+			}
+		})
+
+		t.Run(kind+"/hover_then_focus_same_button_pointer_resting", func(t *testing.T) {
+			tt, open := newModal(kind)
+			if err := tt.Hover("Save"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Advance(time.Second)
+			if !tt.HasText("Save draft") {
+				t.Fatal("hover tooltip did not show")
+			}
+			// Tab onto Save -> focus is now the active trigger.
+			tt.Key(0, KeyTab)
+			tt.Key(0, KeyEscape)
+			tt.Frame()
+			if open.Peek() {
+				t.Fatal("first Escape did not close modal after Tab took over from hover")
+			}
+		})
+
+		t.Run(kind+"/waiting_hover_promoted_by_focus_same_button", func(t *testing.T) {
+			tt, open := newModal(kind)
+			// Hover Save without waiting out the 600ms delay (t.waiting == Save).
+			if err := tt.Hover("Save"); err != nil {
+				t.Fatal(err)
+			}
+			if tt.HasText("Save draft") {
+				t.Fatal("hover tooltip showed before delay")
+			}
+			// Tab onto Save immediately promotes it to a focus tooltip and cancels the hover timer.
+			tt.Key(0, KeyTab)
+			if !tt.HasText("Save draft") {
+				t.Fatalf("focus did not immediately promote waiting hover tooltip; texts=%q", tt.Texts())
+			}
+			// Even after the old hover delay elapses, it remains a focus tooltip.
+			tt.Advance(time.Second)
+			tt.Key(0, KeyEscape)
+			tt.Frame()
+			if open.Peek() {
+				t.Fatal("first Escape was swallowed after focus promoted a waiting hover tooltip")
+			}
+		})
+	}
+}
