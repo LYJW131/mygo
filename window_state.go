@@ -143,7 +143,12 @@ func restoreWindowState(key string, p *platform.WindowOptions) {
 
 // fitInitialWindowSize clamps a newly created window's initial size to
 // its target display's work area while respecting its minimum size.
+// When MYGO_UNBOUND_WINDOW_SIZES=1 opts out of work-area clamping, the
+// requested initial size is kept as-is.
 func fitInitialWindowSize(p *platform.WindowOptions, b platform.Backend) {
+	if os.Getenv("MYGO_UNBOUND_WINDOW_SIZES") == "1" {
+		return
+	}
 	displays := b.Screen().Displays()
 	if len(displays) == 0 {
 		return

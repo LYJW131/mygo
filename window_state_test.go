@@ -515,6 +515,7 @@ func TestWindowStateFitsDisplay(t *testing.T) {
 // display, its default initial size is clamped to the target display's work
 // area while respecting MinSize.
 func TestWindowStateInitialClampOnShortDisplay(t *testing.T) {
+	t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", "")
 	short := platform.Display{
 		Primary:     true,
 		Bounds:      platform.Rect{Width: 1280, Height: 560},
@@ -598,6 +599,55 @@ func TestWindowStateInitialClampOnShortDisplay(t *testing.T) {
 	_, fw = testWindow(t, WindowOptions{StateKey: "short-min-wins", Width: 1280, Height: 800, MinWidth: 820, MinHeight: 560})
 	if o := fw.Opts; o.Width != 1280 || o.Height != 560 {
 		t.Errorf("first launch respecting MinHeight = %dx%d, want 1280x560", o.Width, o.Height)
+	}
+}
+
+// TestWindowStateInitialUnboundOptIn checks that a first-launch window with a
+// fresh StateKey respects MYGO_UNBOUND_WINDOW_SIZES=1 (keeping an oversized
+// 1150x810 window on a 900x540 display), while clamping it to 900x540 when
+// MYGO_UNBOUND_WINDOW_SIZES is unset or "0".
+func TestWindowStateInitialUnboundOptIn(t *testing.T) {
+	small := platform.Display{
+		Primary:     true,
+		Bounds:      platform.Rect{Width: 900, Height: 540},
+		WorkArea:    platform.Rect{Width: 900, Height: 540},
+		ScaleFactor: 1,
+	}
+	setDisplays(t, small)
+	forget := func() {
+		windowStates.loaded, windowStates.byKey, windowStates.dirty, windowStates.cleared = false, nil, false, false
+	}
+	onMain(forget)
+	store := &memoryStates{states: map[string]WindowState{}}
+	App.SetWindowStateStore(store)
+	t.Cleanup(func() {
+		onMain(forget)
+		App.SetWindowStateStore(nil)
+	})
+
+	for _, tc := range []struct {
+		name  string
+		env   string
+		key   string
+		wantW int
+		wantH int
+	}{
+		{name: "default clamps oversized fresh StateKey", env: "", key: "fresh-default", wantW: 900, wantH: 540},
+		{name: "zero clamps oversized fresh StateKey", env: "0", key: "fresh-zero", wantW: 900, wantH: 540},
+		{name: "opt-in keeps oversized fresh StateKey", env: "1", key: "fresh-unbound", wantW: 1150, wantH: 810},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", tc.env)
+			p := platform.WindowOptions{Width: 1150, Height: 810, Center: true}
+			fitInitialWindowSize(&p, &dipBackend{displays: []platform.Display{small}})
+			if p.Width != tc.wantW || p.Height != tc.wantH {
+				t.Errorf("fitInitialWindowSize = %dx%d, want %dx%d", p.Width, p.Height, tc.wantW, tc.wantH)
+			}
+			_, fw := testWindow(t, WindowOptions{StateKey: tc.key, Width: 1150, Height: 810})
+			if o := fw.Opts; o.Width != tc.wantW || o.Height != tc.wantH {
+				t.Errorf("NewWindow(StateKey=%q) = %dx%d, want %dx%d", tc.key, o.Width, o.Height, tc.wantW, tc.wantH)
+			}
+		})
 	}
 }
 
