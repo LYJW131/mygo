@@ -17,6 +17,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"syscall"
+	"unicode"
 	"unicode/utf16"
 	"unsafe"
 
@@ -179,6 +180,7 @@ const (
 	formatSetWordWrapping      = 5
 	formatSetReadingDirection  = 6
 	formatSetIncrementalTab    = 8
+	formatGetIncrementalTab    = 16
 	layoutSetFontCollection    = 30
 	layoutSetFontFamilyName    = 31
 	layoutSetFontWeight        = 32
@@ -441,6 +443,7 @@ type dwrite struct {
 	frame     uint64
 	thin      map[uintptr]bool    // whether a font face is too thin for antialiasing
 	plain     map[uintptr]uintptr // the face without its simulated bold (plainFace)
+	circles   map[uintptr]uint16  // glyph index of U+25CC (dotted circle) per font face
 
 	// The system's settings for text (settings): its rendering parameters,
 	// the correction renderers apply, whether it smooths fonts with
@@ -1276,7 +1279,436 @@ func (e *dwrite) shapeText(text []rune, style Style, spans []Span, width float32
 	if len(objects.objects) > 0 {
 		objectRuns(layout, lines, ends, spans, e.units, index)
 	}
+	if slices.ContainsFunc(text, isMark) {
+		var tabStop float32
+		hasTab := slices.Contains(text, '\t')
+		if hasTab {
+			tabStop = style.tabStop
+			if tabStop <= 0 {
+				tabStop = method[func(uintptr) float32](layout, formatGetIncrementalTab)(layout)
+			}
+		}
+		dropped := 0
+		splitMark := false
+		for i := range lines {
+			dropped += len(e.dropDottedCircles(&lines[i], text, tabStop))
+			if i > 0 && lines[i].start < len(text) && isMark(text[lines[i].start]) {
+				splitMark = true
+			}
+		}
+		if (dropped > 0 || splitMark) && width > 0 && len(lines) > 1 && !hasTab && !slices.Contains(text, '\u2028') {
+			if rewrapped := e.rewrapWithoutCircles(text, style, spans, wrapAt, rtl, wholeWords, lines); rewrapped != nil {
+				return rewrapped
+			}
+		}
+	}
 	return lines
+}
+
+const dottedCircle = '\u25CC'
+
+func isMark(r rune) bool { return r >= 0x0300 && unicode.Is(unicode.M, r) }
+
+// isNonBase reports whether r cannot act as a visual base for a combining mark
+// (control/format characters and inline object replacement characters).
+func isNonBase(r rune) bool {
+	return r < 0x20 || r >= 0x7F && r <= 0x9F || r == '\ufffc' || unicode.Is(unicode.Cf, r)
+}
+
+// baseRuneOf returns the rune index on the same line (at or after lineStart)
+// that precedes markCluster after skipping any intervening combining marks, or
+// -1 if no valid base rune exists on the line.
+func baseRuneOf(text []rune, lineStart, markCluster int) int {
+	base := markCluster - 1
+	for base >= lineStart && isMark(text[base]) {
+		base--
+	}
+	if base < lineStart || isNonBase(text[base]) {
+		return -1
+	}
+	return base
+}
+
+// circleGlyph returns the glyph index of U+25CC (dotted circle) in face, or 0
+// if the face has none. Cached per face until forgetFonts.
+func (e *dwrite) circleGlyph(face uintptr) uint16 {
+	if face == 0 {
+		return 0
+	}
+	if e.circles != nil {
+		if id, ok := e.circles[face]; ok {
+			return id
+		}
+	} else {
+		e.circles = map[uintptr]uint16{}
+	}
+	ch := uint32(dottedCircle)
+	var id uint16
+	call(face, faceGetGlyphIndices, uintptr(unsafe.Pointer(&ch)), 1, uintptr(unsafe.Pointer(&id)))
+	call(face, comAddRef)
+	e.circles[face] = id
+	return id
+}
+
+type droppedCircle struct {
+	runIdx     int
+	glyphIdx   int
+	cluster    int
+	baseRune   int
+	origCenter float32
+	advance    float32
+}
+
+// baseGlyphCenter returns the horizontal center of the advancing base glyph(s)
+// covering baseRune in runs.
+func baseGlyphCenter(runs []shapedRun, baseRune int) (float32, bool) {
+	for i := range runs {
+		run := &runs[i]
+		if baseRune < run.start || baseRune >= run.end {
+			continue
+		}
+		bestCluster := -1
+		var left, right float32
+		found := false
+		for _, g := range run.glyphs {
+			if g.Advance <= 0 || g.Cluster > baseRune {
+				continue
+			}
+			if !found || g.Cluster > bestCluster {
+				bestCluster = g.Cluster
+				left, right = g.X, g.X+g.Advance
+				found = true
+			} else if g.Cluster == bestCluster {
+				left = min(left, g.X)
+				right = max(right, g.X+g.Advance)
+			}
+		}
+		if found {
+			return (left + right) / 2, true
+		}
+	}
+	return 0, false
+}
+
+func dwTabAdvance(x, stop float32) float32 {
+	next := (float32(math.Floor(float64(x/stop+1e-4))) + 1) * stop
+	return next - x
+}
+
+// dropDottedCircles removes the dotted circles (U+25CC) DirectWrite synthesizes
+// under combining marks whose base came from another font or script (as in
+// "･ิ" or "･̀"), closes the room they took, and centers their zero-advance
+// marks on the base glyph before them, as browsers and Pango do. Explicit
+// U+25CC characters and standalone marks without a preceding base are kept.
+func (e *dwrite) dropDottedCircles(line *shapedLine, text []rune, tabStop float32) []droppedCircle {
+	runs := line.runs
+	var dropped []droppedCircle
+	for ri := range runs {
+		run := &runs[ri]
+		var runCircle uint32
+		if run.font != nil && run.font.native != 0 {
+			runCircle = uint32(e.circleGlyph(run.font.native))
+		}
+		for gi, g := range run.glyphs {
+			circle := runCircle
+			if g.Font != run.font {
+				if g.Font != nil && g.Font.native != 0 {
+					circle = uint32(e.circleGlyph(g.Font.native))
+				} else {
+					circle = 0
+				}
+			}
+			if circle == 0 || g.ID != circle || g.Cluster < line.start || g.Cluster >= len(text) || !isMark(text[g.Cluster]) {
+				continue
+			}
+			base := baseRuneOf(text, line.start, g.Cluster)
+			if base < 0 {
+				continue
+			}
+			if _, ok := baseGlyphCenter(runs, base); !ok {
+				continue
+			}
+			dropped = append(dropped, droppedCircle{
+				runIdx:     ri,
+				glyphIdx:   gi,
+				cluster:    g.Cluster,
+				baseRune:   base,
+				origCenter: g.X + g.Advance/2,
+				advance:    g.Advance,
+			})
+		}
+	}
+	if len(dropped) == 0 {
+		return nil
+	}
+
+	type pendingMark struct {
+		runIdx   int
+		glyphIdx int
+		baseRune int
+	}
+	var pending []pendingMark
+	var shift float32
+	di := 0
+	for ri := range runs {
+		run := &runs[ri]
+		// Range of dropped entries belonging to this run.
+		d0 := di
+		for di < len(dropped) && dropped[di].runIdx == ri {
+			di++
+		}
+		runDropped := dropped[d0:di]
+		if len(runDropped) == 0 {
+			if shift == 0 {
+				continue
+			}
+			for gi := range run.glyphs {
+				g := &run.glyphs[gi]
+				if !g.RTL && tabStop > 0 && g.Advance > 0 && g.Cluster >= 0 && g.Cluster < len(text) && text[g.Cluster] == '\t' {
+					origAdv := g.Advance
+					g.X += shift
+					g.Advance = dwTabAdvance(g.X, tabStop)
+					shift += g.Advance - origAdv
+					continue
+				}
+				g.X += shift
+			}
+			continue
+		}
+
+		kept := run.glyphs[:0]
+		dk := 0
+		for gi, g := range run.glyphs {
+			if dk < len(runDropped) && runDropped[dk].glyphIdx == gi {
+				shift -= g.Advance
+				dk++
+				continue
+			}
+			if g.Advance == 0 && g.Cluster >= line.start && g.Cluster < len(text) && isMark(text[g.Cluster]) {
+				var match *droppedCircle
+				for k := range runDropped {
+					if runDropped[k].cluster == g.Cluster {
+						match = &runDropped[k]
+						break
+					}
+				}
+				if match == nil {
+					if base := baseRuneOf(text, line.start, g.Cluster); base >= 0 {
+						for k := range runDropped {
+							if runDropped[k].baseRune == base {
+								match = &runDropped[k]
+								break
+							}
+						}
+					}
+				}
+				if match != nil {
+					// Keep offset from the dropped circle's center; add final base center below.
+					g.X -= match.origCenter
+					pending = append(pending, pendingMark{runIdx: ri, glyphIdx: len(kept), baseRune: match.baseRune})
+					kept = append(kept, g)
+					continue
+				}
+			}
+			if !g.RTL && tabStop > 0 && g.Advance > 0 && g.Cluster >= 0 && g.Cluster < len(text) && text[g.Cluster] == '\t' && shift != 0 {
+				origAdv := g.Advance
+				g.X += shift
+				g.Advance = dwTabAdvance(g.X, tabStop)
+				shift += g.Advance - origAdv
+				kept = append(kept, g)
+				continue
+			}
+			g.X += shift
+			kept = append(kept, g)
+		}
+		run.glyphs = kept
+	}
+
+	for _, pm := range pending {
+		if center, ok := baseGlyphCenter(runs, pm.baseRune); ok {
+			runs[pm.runIdx].glyphs[pm.glyphIdx].X += center
+		}
+	}
+	return dropped
+}
+
+// rewrapWithoutCircles re-breaks a wrapped paragraph after synthesized dotted
+// circles are removed, using DirectWrite's unwrapped cluster metrics minus the
+// dropped circles' advances and keeping combining marks with their base.
+// Returns nil if the line breaks did not change.
+func (e *dwrite) rewrapWithoutCircles(text []rune, style Style, spans []Span, wrapAt float32, rtl, wholeWords bool, origLines []shapedLine) []shapedLine {
+	format := e.format(style)
+	if format == 0 || len(text) == 0 {
+		return nil
+	}
+	u16, index := utf16Text(text)
+	var objects layoutObjects
+	var layout uintptr
+	hr := method[func(this uintptr, text *uint16, n uint32, format uintptr, width, height float32, out *uintptr) uintptr](e.factory, factoryCreateTextLayout)(
+		e.factory, &u16[0], uint32(len(u16)), format, 0, maxLayoutHeight, &layout)
+	if failed(hr) {
+		return nil
+	}
+	call(layout, formatSetWordWrapping, wordWrappingNoWrap)
+	e.typeset(&objects, layout, style, spans, text)
+	if rtl {
+		call(layout, formatSetReadingDirection, readingDirectionRTL)
+		call(layout, formatSetTextAlignment, textAlignmentTrailing)
+	}
+
+	var count uint32
+	if hr := call(layout, layoutGetClusterMetrics, 0, 0, uintptr(unsafe.Pointer(&count))); failed(hr) && uint32(hr) != errNotSufficientBuffer || count == 0 {
+		release(layout)
+		objects.unpin()
+		return nil
+	}
+	clusters := make([]dwClusterMetrics, count)
+	if failed(call(layout, layoutGetClusterMetrics, uintptr(unsafe.Pointer(&clusters[0])), uintptr(count), uintptr(unsafe.Pointer(&count)))) {
+		release(layout)
+		objects.unpin()
+		return nil
+	}
+	clusters = clusters[:count]
+
+	runs := e.drawLayoutRuns(layout)
+	whole := shapedLine{start: 0, end: len(text)}
+	var lefts []float32
+	for _, r := range runs {
+		if int(r.pos+r.n) > len(u16) {
+			continue
+		}
+		at := r.pos
+		if !r.rtl {
+			at += r.firstGlyphUnit()
+		}
+		call(layout, layoutHitTestTextPosition, uintptr(at), 0, uintptr(unsafe.Pointer(&e.hit.x)), uintptr(unsafe.Pointer(&e.hit.y)), uintptr(unsafe.Pointer(&e.hit.m)))
+		run, left := e.run(layout, u16, r, e.hit.x, index)
+		lefts = append(lefts, left)
+		whole.runs = append(whole.runs, run)
+		for k := len(lefts) - 1; k > 0 && lefts[k-1] > lefts[k]; k-- {
+			lefts[k-1], lefts[k] = lefts[k], lefts[k-1]
+			whole.runs[k-1], whole.runs[k] = whole.runs[k], whole.runs[k-1]
+		}
+	}
+	if len(objects.objects) > 0 {
+		ends := []uint32{uint32(len(u16))}
+		one := [1]shapedLine{whole}
+		objectRuns(layout, one[:], ends, spans, e.units, index)
+		whole = one[0]
+	}
+	release(layout)
+	objects.unpin()
+
+	dropped := e.dropDottedCircles(&whole, text, 0)
+
+	n := len(index) - 1
+	starts := make([]int, len(clusters)+1)
+	breaks := make([]bool, len(text)+1)
+	trueW := make([]float32, len(clusters))
+	for k, c := range clusters {
+		u := min(starts[k]+int(c.length), n)
+		starts[k+1] = u
+		breaks[index[u]] = c.flags&(clusterCanWrapLineAfter|clusterIsNewline) != 0
+		trueW[k] = c.width
+	}
+	for _, dc := range dropped {
+		// Find the cluster containing rune dc.cluster.
+		lo, hi := 0, len(clusters)
+		for lo < hi {
+			mid := int(uint(lo+hi) >> 1)
+			if index[starts[mid+1]] <= dc.cluster {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo < len(trueW) {
+			trueW[lo] = max(trueW[lo]-dc.advance, 0)
+		}
+	}
+	if keepsAnyWords(style.Lang, spans) {
+		keepWordsWhole(breaks, text, style.Lang, spans)
+	}
+	clusterIsMark := func(k int) bool {
+		r := index[starts[k]]
+		return r < len(text) && isMark(text[r])
+	}
+	after := func(k int) bool {
+		u := starts[k+1]
+		if u >= n || clusters[k].flags&clusterIsNewline != 0 {
+			return true
+		}
+		return !clusterIsMark(k+1) && breakAt(breaks, index, u)
+	}
+
+	var ranges [][2]int
+	for k0 := 0; k0 < len(clusters); {
+		end := len(clusters)
+		last := -1
+		w := float32(0)
+		for k := k0; k < len(clusters); {
+			next := k + 1
+			gw := trueW[k]
+			for next < len(clusters) && clusterIsMark(next) && clusters[next-1].flags&clusterIsNewline == 0 {
+				gw += trueW[next]
+				next++
+			}
+			c := clusters[k]
+			// Whitespace ending a line hangs past it.
+			if k > k0 && c.flags&clusterIsWhitespace == 0 && w+gw > wrapAt {
+				switch {
+				case last > k0:
+					end = last
+				case !wholeWords:
+					end = k
+					for end < len(clusters) && clusters[end].flags&clusterIsWhitespace != 0 {
+						end++
+					}
+				default:
+					end = next
+					for end < len(clusters) && !after(end-1) {
+						end++
+					}
+				}
+				break
+			}
+			w += gw
+			if clusters[next-1].flags&clusterIsNewline != 0 {
+				end = next
+				break
+			}
+			if after(next - 1) {
+				last = next
+			}
+			k = next
+		}
+		start, stop := index[starts[k0]], index[starts[end]]
+		if stop <= start {
+			break
+		}
+		ranges = append(ranges, [2]int{start, stop})
+		k0 = end
+	}
+	if len(ranges) == 0 {
+		return nil
+	}
+	same := len(ranges) == len(origLines)
+	for i := 0; same && i < len(ranges); i++ {
+		same = ranges[i][0] == origLines[i].start && ranges[i][1] == origLines[i].end
+	}
+	if same {
+		return nil
+	}
+	if len(ranges) == 1 && ranges[0][0] == 0 && ranges[0][1] == len(text) {
+		return []shapedLine{whole}
+	}
+	var out []shapedLine
+	for _, rg := range ranges {
+		line := e.shapeText(text[rg[0]:rg[1]], style, spansIn(spans, rg[0], rg[1]), 0, rtl, false)
+		offsetLines(line, rg[0])
+		out = append(out, line...)
+	}
+	return out
 }
 
 // Cluster metrics' flags.
@@ -2858,6 +3290,10 @@ func (e *dwrite) forgetFonts() {
 		release(plain)
 	}
 	clear(e.plain)
+	for face := range e.circles {
+		release(face)
+	}
+	clear(e.circles)
 	e.dropShapingBufs(true)
 	e.dropScratch()
 }
