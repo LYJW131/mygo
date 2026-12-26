@@ -1061,6 +1061,21 @@ func (ed *editor) restoreScroll() {
 	ed.scrollY = max(0, min(top+ed.anchorOff, ed.scrollMax()))
 }
 
+// settleWraps measures the lines around the view whose wraps were forgotten
+// since they were placed, as an app's inlays on the caret's line change, and
+// keeps the view where its line is. Until measured such a line counts as one
+// row: a scroll or a point worked out from that lands rows away.
+func (ed *editor) settleWraps() {
+	w := &ed.view.heights.wraps
+	if !w.on || ed.view.wrapWidth <= 0 || w.known >= ed.view.text.LineCount() {
+		return
+	}
+	ed.view.measureWraps(ed.anchorLine, 0)
+	if ed.o.sharedScroll == nil && !ed.o.fitContent {
+		ed.restoreScroll()
+	}
+}
+
 // clampScrollX brings an explicit scrollX into range before build places
 // elements over the text, measuring the visible lines only when scrollX
 // exceeds the width already known. When clamping reduces scrollX, it saves
