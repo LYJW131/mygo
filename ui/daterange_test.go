@@ -315,7 +315,7 @@ func TestDateRangeInput(t *testing.T) {
 		t.Fatalf("shows %q", tt.Texts())
 	}
 	tree := accessOn(tt)
-	if n := accessNode(t, tree, RolePopUpButton, "Orders"); n.Value != "" || n.States&platform.AccessExpanded != 0 {
+	if n := accessNode(t, tree, RolePopUpButton, "Orders"); n.Value != "" || n.HasPopup != platform.PopupDialog || n.States&platform.AccessExpanded != 0 {
 		t.Fatalf("the input: %+v", n)
 	}
 	r.Set(DateRange{Start: localDay(2026, 10, 3), End: localDay(2026, 10, 10)})
@@ -324,13 +324,38 @@ func TestDateRangeInput(t *testing.T) {
 	if !tt.HasText(text) || !strings.Contains(text, "10/3/2026") || !strings.Contains(text, "10/10/2026") {
 		t.Fatalf("shows %q, not %q", tt.Texts(), text)
 	}
-	if n := accessNode(t, tt.accessTree(), RolePopUpButton, "Orders"); n.Value != text {
+	if n := accessNode(t, tt.accessTree(), RolePopUpButton, "Orders"); n.Value != text || n.HasPopup != platform.PopupDialog {
 		t.Fatalf("the input's value: %+v", n)
 	}
 	// Two months open, the focus on the range's first day.
 	tt.Click(text)
 	if !tt.HasText("October 2026") || !tt.HasText("November 2026") || !focusedRole(tt, RoleButton, "October 3, 2026") {
 		t.Fatalf("the calendar did not open on the range: %q", tt.Texts())
+	}
+	opened := tt.accessTree()
+	if n := accessNode(t, opened, RolePopUpButton, "Orders"); n.HasPopup != platform.PopupDialog || n.States&platform.AccessExpanded == 0 {
+		t.Errorf("opened input: %+v", n)
+	}
+	var hasPopup, hasGroup, hasOct, hasNov, hasList bool
+	for _, n := range opened.Nodes {
+		switch n.Role {
+		case RolePopup:
+			hasPopup = true
+		case RoleGroup:
+			hasGroup = true
+		case RoleTable:
+			switch n.Label {
+			case "October 2026":
+				hasOct = true
+			case "November 2026":
+				hasNov = true
+			}
+		case RoleList:
+			hasList = true
+		}
+	}
+	if !hasPopup || !hasGroup || !hasOct || !hasNov || hasList {
+		t.Errorf("opened DateRangeInput tree: popup=%v group=%v oct=%v nov=%v list=%v", hasPopup, hasGroup, hasOct, hasNov, hasList)
 	}
 	// Escape drops a range begun, then closes.
 	tt.Key(0, KeyEnter)

@@ -143,12 +143,32 @@ func TestDateInput(t *testing.T) {
 		t.Fatalf("shows %q", shownTexts(tt))
 	}
 	tree := accessOn(tt)
-	if n := accessNode(t, tree, RolePopUpButton, "Due date"); n.Value != "10/29/2026" || n.States&platform.AccessExpanded != 0 {
+	if n := accessNode(t, tree, RolePopUpButton, "Due date"); n.Value != "10/29/2026" || n.HasPopup != platform.PopupDialog || n.States&platform.AccessExpanded != 0 {
 		t.Fatalf("the input: %+v", n)
 	}
 	tt.Click("10/29/2026")
 	if !tt.HasText("October 2026") || !focusedRole(tt, RoleButton, "October 29, 2026") {
 		t.Fatalf("the calendar did not open with the focus on the date: %q", shownTexts(tt))
+	}
+	opened := tt.accessTree()
+	if n := accessNode(t, opened, RolePopUpButton, "Due date"); n.HasPopup != platform.PopupDialog || n.States&platform.AccessExpanded == 0 {
+		t.Errorf("opened input: %+v", n)
+	}
+	var hasPopup, hasTable, hasList bool
+	for _, n := range opened.Nodes {
+		switch n.Role {
+		case RolePopup:
+			hasPopup = true
+		case RoleTable:
+			if n.Label == "October 2026" {
+				hasTable = true
+			}
+		case RoleList:
+			hasList = true
+		}
+	}
+	if !hasPopup || !hasTable || hasList {
+		t.Errorf("opened DateInput tree: popup=%v table=%v list=%v, want popup=true table=true list=false", hasPopup, hasTable, hasList)
 	}
 	tt.Key(0, KeyRight)
 	tt.Key(0, KeyRight)

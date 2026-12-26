@@ -3,7 +3,9 @@ package ui
 import (
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/style"
 )
@@ -152,9 +154,11 @@ func TestMenuButtonHasPopup(t *testing.T) {
 }
 
 // Pop-up buttons (Select, MultiSelect, SelectBase, and custom RolePopUpButton)
-// tell assistive technology PopupListBox by default, with explicit HasPopup
-// winning over it. A SelectBase named with Label and no explicit Value exposes
-// its child text as Value (unless it repeats Label or Value("") was set).
+// tell assistive technology PopupListBox by default, while DateInput and
+// DateRangeInput declare PopupDialog to match their calendar popovers, and
+// explicit HasPopup wins over all defaults. A SelectBase named with Label and
+// no explicit Value exposes its child text as Value (unless it repeats Label
+// or Value("") was set).
 func TestPopUpButtonHasPopupAndValue(t *testing.T) {
 	plan := NewSignal("Pro")
 	quality := NewSignal("Lossless")
@@ -170,6 +174,7 @@ func TestPopUpButtonHasPopupAndValue(t *testing.T) {
 		return true
 	})
 	open := NewSignal(false)
+	due := NewSignal(time.Date(2026, 10, 29, 0, 0, 0, 0, time.UTC))
 	emptyRange := NewSignal(DateRange{})
 	tt := NewTester(func() {
 		Column().Style(style.Padding(20), style.Gap(10), style.Align(style.Start)).Children(func() {
@@ -193,9 +198,12 @@ func TestPopUpButtonHasPopupAndValue(t *testing.T) {
 			cleared := SelectBase(NewSignal("x"))
 			cleared.Trigger.Label("Cleared").Value("").HasPopup(PopupNone).Style(style.Padding(4)).Children(func() { Text("Placeholder") })
 
+			Field("Due", func() { DateInput(due) })
+			Field("DueGrid", func() { DateInput(due).HasPopup(PopupGrid) })
 			Field("Orders", func() { DateRangeInput(emptyRange) })
 		})
 	}, 400, 600)
+	tt.SetRegion(i18n.Region{Locale: "en-US", FirstWeekday: time.Sunday, HourCycle: 12})
 	tt.UseScreenReader()
 
 	for name, want := range map[string]struct {
@@ -208,7 +216,9 @@ func TestPopUpButtonHasPopupAndValue(t *testing.T) {
 		"Size":    {PopupListBox, ""},
 		"Format":  {PopupDialog, "ALAC"},
 		"Cleared": {PopupNone, ""},
-		"Orders":  {PopupListBox, ""},
+		"Due":     {PopupDialog, "10/29/2026"},
+		"DueGrid": {PopupGrid, "10/29/2026"},
+		"Orders":  {PopupDialog, ""},
 	} {
 		info, ok := tt.AccessByRole(RolePopUpButton, name)
 		if !ok {
