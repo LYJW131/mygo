@@ -50,11 +50,24 @@ vec4 effect(vec2 p, Effect e) {
 	if (t < bezel || t < 3.0 * rimWidth) {
 		n = glassNormal(p, e.rect, e.radii);
 	}
-	vec2 q = p;
+	vec3 bg;
 	if (t < bezel) {
-		q -= n * (e.p0.y * glassLens(t, bezel));
+		float disp = e.p0.y * glassLens(t, bezel);
+		vec2 q = p - n * disp;
+		if (e.p3.w > 0.0) {
+			float ca = disp * e.p3.w;
+			bg = vec3(
+				sampleBackdrop(e, q + n * ca).r,
+				sampleBackdrop(e, q).g,
+				sampleBackdrop(e, q - n * ca).b
+			);
+		} else {
+			bg = sampleBackdrop(e, q);
+		}
+	} else {
+		bg = sampleBackdrop(e, p);
 	}
-	vec3 c = glassTone(sampleBackdrop(e, q), e.p2);
+	vec3 c = glassTone(bg, e.p2);
 	c += (e.p1.rgb - c) * e.p1.a;
 	if (e.p0.z > 0.0 && t < 3.0 * rimWidth) {
 		float r = t / rimWidth;

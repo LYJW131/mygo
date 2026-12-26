@@ -52,10 +52,20 @@ type Glass struct {
 	// 200. On Clear glass, which barely tones already, it only lights the
 	// rim and curves the bezel.
 	Clarity float32
-	// MinBlur sets a lower bound on the backdrop blur radius in DIPs for
-	// Regular glass so small buttons, pills, and thin cards keep visible
-	// frosted glass refraction instead of turning nearly transparent.
+	// MinBlur sets a lower bound on the backdrop blur radius in DIPs so small
+	// buttons, pills, and thin cards keep visible frosted glass refraction.
 	MinBlur float32
+	// MaxBlur caps the backdrop blur radius in DIPs so floating glass bars and
+	// overlays stay crisp enough for sharp scrolling content beneath them to
+	// bend and refract visibly along the curved bezel.
+	MaxBlur float32
+	// Refract overrides the bezel refraction strength in multiples of the bezel
+	// width when positive (0 uses the default: 1.6, or 1.9 with DiagonalRim).
+	Refract float32
+	// Dispersion separates red and blue backdrop refraction slightly along the
+	// curved bezel (0 disables; e.g. 0.14 produces subtle Apple Liquid Glass
+	// chromatic edge fringing only where sharp edges refract).
+	Dispersion float32
 	// DiagonalRim switches the specular rim to a 45-degree Apple Liquid
 	// Glass Fresnel highlight scaled to DIPs so light panes stay crisp
 	// without harsh dark side edges and dark panes read clearly at HiDPI.
@@ -196,6 +206,15 @@ func (g Glass) String() string {
 	if g.MinBlur > 0 {
 		s += fmt.Sprintf(" minblur(%g)", g.MinBlur)
 	}
+	if g.MaxBlur > 0 {
+		s += fmt.Sprintf(" maxblur(%g)", g.MaxBlur)
+	}
+	if g.Refract > 0 {
+		s += fmt.Sprintf(" refract(%g)", g.Refract)
+	}
+	if g.Dispersion > 0 {
+		s += fmt.Sprintf(" dispersion(%g)", g.Dispersion)
+	}
 	if g.DiagonalRim {
 		s += " diagonal"
 	}
@@ -231,8 +250,11 @@ func paint(p *ui.Painter, box ui.Rect, radii [4]float32, g Glass) {
 	s := p.Scale()
 	dark := p.Theme().Dark
 	mat := paneMaterial(min(box.W, box.H), s, g.Clarity, g.Style == Clear, dark)
-	if g.MinBlur > 0 && g.Style != Clear {
+	if g.MinBlur > 0 {
 		mat.blur = max(mat.blur, g.MinBlur*s)
+	}
+	if g.MaxBlur > 0 {
+		mat.blur = min(mat.blur, g.MaxBlur*s)
 	}
 	if g.DiagonalRim {
 		mat.light = math.Pi / 4
@@ -240,10 +262,21 @@ func paint(p *ui.Painter, box ui.Rect, radii [4]float32, g Glass) {
 		mat.rimWidth = max(mat.rimWidth, 1.35*s)
 		mat.rim = min(mat.rim+0.24, 0.85)
 		mat.refraction = 1.9 * mat.bezel
-		if g.Style != Clear && dark {
-			mat.low = min(mat.low+0.05, 0.28)
-			mat.high = min(mat.high+0.08, 0.92)
+		if g.Style != Clear {
+			if dark {
+				mat.low = min(mat.low, 0.12)
+				mat.high = min(mat.high+0.09, 0.60)
+			} else {
+				mat.low = min(mat.low, 0.50)
+				mat.saturation = max(mat.saturation, 1.42)
+			}
 		}
+	}
+	if g.Refract > 0 {
+		mat.refraction = g.Refract * mat.bezel
+	}
+	if g.Dispersion > 0 {
+		mat.dispersion = min(g.Dispersion, 0.35)
 	}
 	if p.Preferences().HighContrast {
 		mat.rim = min(mat.rim+0.15, 1)

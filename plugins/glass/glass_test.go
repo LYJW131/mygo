@@ -3,6 +3,7 @@ package glass
 import (
 	"image"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -554,5 +555,43 @@ func TestGlassDithersSmoothBackdrop(t *testing.T) {
 	}
 	if flat*2 > total {
 		t.Errorf("tinted glass over smooth gradient collapsed into %d/%d flat 8x8 blocks (8-bit banding)", flat, total)
+	}
+}
+
+func TestDispersionAndMaxBlurCap(t *testing.T) {
+	// High-contrast horizontal white/black edge crossing the top curved bezel
+	// (normal perpendicular to edge) must separate R and B channels along the rim.
+	view := func() {
+		ui.Box().Style(style.Width(240), style.Height(120)).Children(func() {
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(0), style.Width(240), style.Height(36), style.Background(style.RGB(245, 245, 245)))
+			ui.Box().Style(style.Position(style.Absolute), style.Left(0), style.Top(36), style.Width(240), style.Height(84), style.Background(style.RGB(14, 14, 14)))
+			ui.Box().Style(style.Position(style.Absolute), style.Left(30), style.Top(20), style.Width(180), style.Height(80), style.Radius(40)).
+				Material(Glass{MaxBlur: 1.5, Refract: 2.4, Dispersion: 0.20, DiagonalRim: true})
+		})
+	}
+	tt := ui.NewTester(view, 240, 120)
+	img := tt.Image()
+
+	maxChroma := 0
+	for y := 21; y <= 48; y++ {
+		for x := 70; x <= 170; x++ {
+			c := img.RGBAAt(x, y)
+			d := int(c.R) - int(c.B)
+			if d < 0 {
+				d = -d
+			}
+			if d > maxChroma {
+				maxChroma = d
+			}
+		}
+	}
+	if maxChroma < 4 {
+		t.Errorf("expected measurable chromatic dispersion along curved bezel over high-contrast edge, got max |R-B|=%d", maxChroma)
+	}
+	got := (Glass{MaxBlur: 2.5, Refract: 2.4, Dispersion: 0.14, DiagonalRim: true}).String()
+	for _, want := range []string{"maxblur(2.5)", "refract(2.4)", "dispersion(0.14)", "diagonal"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("Glass.String() = %q, missing %q", got, want)
+		}
 	}
 }

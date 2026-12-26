@@ -58,11 +58,24 @@ float4 effect(float2 p, Effect e, texture2d<float> backdrop) {
 	if (t < bezel || t < 3.0f * rimWidth) {
 		n = glassNormal(p, e.rect, e.radii);
 	}
-	float2 q = p;
+	float3 bg;
 	if (t < bezel) {
-		q -= n * (e.p0.y * glassLens(t, bezel));
+		float disp = e.p0.y * glassLens(t, bezel);
+		float2 q = p - n * disp;
+		if (e.p3.w > 0.0f) {
+			float ca = disp * e.p3.w;
+			bg = float3(
+				sampleBackdrop(backdrop, e, q + n * ca).r,
+				sampleBackdrop(backdrop, e, q).g,
+				sampleBackdrop(backdrop, e, q - n * ca).b
+			);
+		} else {
+			bg = sampleBackdrop(backdrop, e, q);
+		}
+	} else {
+		bg = sampleBackdrop(backdrop, e, p);
 	}
-	float3 c = glassTone(sampleBackdrop(backdrop, e, q), e.p2);
+	float3 c = glassTone(bg, e.p2);
 	float4 tint = e.wide ? e.p4 : e.p1;
 	c += (tint.rgb - c) * tint.a;
 	if (e.p0.z > 0.0f && t < 3.0f * rimWidth) {

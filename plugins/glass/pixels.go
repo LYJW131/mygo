@@ -29,7 +29,7 @@ func (px *pixels) Begin(op *scene.EffectOp, rect scene.Rect, radii [4]float32) {
 		bezel: p[0][0], refraction: p[0][1], rim: p[0][2], rimWidth: p[0][3],
 		tint: p[1],
 		low:  p[2][0], high: p[2][1], curve: p[2][2], saturation: p[2][3],
-		fresnelRim: p[3][2],
+		fresnelRim: p[3][2], dispersion: p[3][3],
 	}
 	px.lx, px.ly = p[3][0], p[3][1]
 	px.rect, px.radii = rect, radii
@@ -66,12 +66,22 @@ func (px *pixels) Color(x, y float32, b *scene.BackdropImage) [4]float32 {
 	if t < m.bezel || t < 3*m.rimWidth {
 		nx, ny = normal(x, y, px.rect, px.radii)
 	}
-	sx, sy := x, y
+	var bg [3]float32
 	if t < m.bezel {
 		d := m.refraction * lens(t, m.bezel)
-		sx, sy = x-nx*d, y-ny*d
+		sx, sy := x-nx*d, y-ny*d
+		if m.dispersion > 0 {
+			ca := d * m.dispersion
+			bg[0] = b.Sample(sx+nx*ca, sy+ny*ca)[0]
+			bg[1] = b.Sample(sx, sy)[1]
+			bg[2] = b.Sample(sx-nx*ca, sy-ny*ca)[2]
+		} else {
+			bg = b.Sample(sx, sy)
+		}
+	} else {
+		bg = b.Sample(x, y)
 	}
-	c := px.tone(b.Sample(sx, sy))
+	c := px.tone(bg)
 	for i := range c {
 		c[i] += (m.tint[i] - c[i]) * m.tint[3]
 	}
