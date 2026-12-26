@@ -20,6 +20,8 @@ type tipper interface {
 	layerOpened(l *layer)
 	keyed(id nodeID)
 	pointerMoved()
+	suppressFocus(id nodeID)
+	escaped()
 }
 
 // tooltipDelay is how long the pointer rests on an element before its tip
@@ -333,6 +335,10 @@ type tipState struct {
 	// shows once the delay is over, and dismissed one whose tip a press
 	// or Escape hid, until the pointer and the focus leave it.
 	shown, waiting, dismissed nodeID
+	// quietFocus is an element automatically focused as a modal layer
+	// opened, whose focus tip stays hidden until focus leaves it; pointer
+	// hover is unaffected.
+	quietFocus nodeID
 	// away is the element whose tip went as the wheel scrolled it, until
 	// the pointer moves on it, or the pointer and the focus leave it.
 	away nodeID
@@ -421,6 +427,9 @@ func (t *tipState) update() {
 	if focus != t.focus {
 		t.focus, t.focusSince = focus, now
 	}
+	if t.quietFocus != 0 && t.quietFocus != e.focused {
+		t.quietFocus = 0
+	}
 	if t.dismissed != 0 && t.dismissed != hover && t.dismissed != focus && !t.opens(t.dismissed) {
 		t.dismissed = 0
 	}
@@ -437,7 +446,7 @@ func (t *tipState) update() {
 	if hover == t.dismissed || hover == t.away {
 		hover = 0
 	}
-	if focus == t.dismissed || focus == t.away {
+	if focus == t.dismissed || focus == t.away || focus == t.quietFocus {
 		focus = 0
 	}
 	var want nodeID
@@ -541,14 +550,56 @@ func (t *tipState) opened(id nodeID) {
 }
 
 // layerOpened hides the tip of the element l is placed by or opened
-// from, as its menu, popover or popup opens.
+// from, as its menu, popover or popup opens, and hides any tip outside
+// a modal layer opening over the window.
 func (t *tipState) layerOpened(l *layer) {
+	if l == &t.l {
+		return
+	}
+	if l.flags&layerModal != 0 {
+		if t.shown != 0 && !t.e.within(t.shown, l.root) || t.waiting != 0 && !t.e.within(t.waiting, l.root) {
+			t.hide()
+		}
+	}
 	switch {
-	case l == &t.l:
 	case l.anchor != 0:
 		t.opened(l.anchor)
 	case l.byFrom && l.from != 0:
 		t.opened(l.from)
+	}
+}
+
+// suppressFocus keeps the focus tooltip of id from showing immediately
+// when a modal layer automatically moves focus onto it at open, without
+// suppressing hover tooltips on id or future keyboard navigation back to it.
+func (t *tipState) suppressFocus(id nodeID) {
+	t.quietFocus = id
+}
+
+// escapeUnder reports whether another layer at or above the topmost modal
+// handles Escape (via layerEscape or OverlayShortcut), so a focus-triggered
+// tooltip does not swallow Escape meant for that dialog or overlay.
+func (t *tipState) escapeUnder() bool {
+	e := t.e
+	floor := max(e.topModal(), 0)
+	for i := len(e.layers) - 1; i >= floor; i-- {
+		l := e.layers[i]
+		if l == &t.l || l.ghost {
+			continue
+		}
+		if l.flags&layerEscape != 0 && l.dismiss != nil && !e.inertTree(l.root) {
+			return true
+		}
+	}
+	return e.overlayTakes(KeyEscape)
+}
+
+// escaped dismisses a focus tooltip that yielded Escape to an overlay
+// underneath, so Escape still dismisses it if the overlay stayed open.
+func (t *tipState) escaped() {
+	if t.shown != 0 && t.l.flags&layerEscape == 0 {
+		t.dismissed = t.shown
+		t.hide()
 	}
 }
 
@@ -615,6 +666,11 @@ func (t *tipState) show(id nodeID, link int, pointer bool) {
 	} else {
 		t.text.Set(e.fullText(id))
 	}
+	flags := layerNoInput | layerEscape
+	if !pointer && t.escapeUnder() {
+		flags = layerNoInput
+	}
+	t.l.flags = flags
 	c := t.c
 	c.pushLayer(&t.l, func(tip Element) {
 		if look != nil {

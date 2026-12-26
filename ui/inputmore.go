@@ -736,7 +736,7 @@ func (el Element) Modal() Element {
 		// layer opening modal moves it (pushLayer, which moves it for one
 		// made as the layer opens).
 		if to := e.firstFocusable(id); to != 0 {
-			e.setFocus(to, e.focusVisible)
+			e.autoFocusModal(to)
 		} else {
 			e.setFocus(0, false)
 		}

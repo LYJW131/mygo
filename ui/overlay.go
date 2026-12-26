@@ -409,7 +409,7 @@ func AlertDialog[T, M StringValue](open *Signal[bool], title T, message M, butto
 					}
 				})
 				if i == def {
-					c.e.setFocus(el.id, c.e.focusVisible)
+					c.e.autoFocusModal(el.id)
 				}
 			}
 		})

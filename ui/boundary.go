@@ -160,7 +160,7 @@ func (e *engine) syncModal(l *layer) {
 		if to == 0 {
 			to = l.modal
 		}
-		e.setFocus(to, e.focusVisible)
+		e.autoFocusModal(to)
 	}
 }
 

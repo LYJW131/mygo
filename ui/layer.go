@@ -228,8 +228,17 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 		if to == 0 {
 			to = l.panel
 		}
-		e.setFocus(to, e.focusVisible)
+		e.autoFocusModal(to)
 	}
+}
+
+// autoFocusModal moves focus into a modal layer as it opens or becomes modal
+// without flashing a zero-delay focus tooltip on its initial focus target.
+func (e *engine) autoFocusModal(to nodeID) {
+	if to != 0 && e.tips != nil {
+		e.tips.suppressFocus(to)
+	}
+	e.setFocus(to, e.focusVisible)
 }
 
 // popLayer closes l, disposing what it made. When the focus was in it, it
