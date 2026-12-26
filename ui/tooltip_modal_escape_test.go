@@ -172,25 +172,69 @@ func TestDialogTooltipHoverEscapeAndTabNavigation(t *testing.T) {
 		}
 	})
 
-	t.Run("AutoFocus tipped button inside dialog still closes on first Escape", func(t *testing.T) {
-		open := NewSignal(false)
-		tt := NewTester(func() {
-			Column().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
-				Button("Open").OnClick(func() { open.Set(true) })
-			})
-			Dialog(open, func(panel Element) {
-				Button("First")
-				Button("Action").Tooltip("Run action").AutoFocus()
-			})
-		}, 480, 360)
+	t.Run("AutoFocus tipped button inside dialog suppresses frame-0 tooltip and allows later Tab tooltip", func(t *testing.T) {
+		for _, mode := range []string{"autofocus", "autofocus_before_tip", "sync_focus", "sync_focus_before_tip", "modal_overlay_autofocus"} {
+			t.Run(mode, func(t *testing.T) {
+				open := NewSignal(false)
+				var actionBtn Element
+				tt := NewTester(func() {
+					Column().Style(style.Padding(20), style.Align(style.Start)).Children(func() {
+						Button("Open").OnClick(func() { open.Set(true) })
+					})
+					body := func() {
+						Button("First")
+						switch mode {
+						case "autofocus":
+							actionBtn = Button("Action").Tooltip("Run action").AutoFocus()
+						case "autofocus_before_tip":
+							actionBtn = Button("Action").AutoFocus().Tooltip("Run action")
+						case "sync_focus":
+							actionBtn = Button("Action").Tooltip("Run action")
+							actionBtn.Focus()
+						case "sync_focus_before_tip":
+							actionBtn = Button("Action")
+							actionBtn.Focus()
+							actionBtn.Tooltip("Run action")
+						case "modal_overlay_autofocus":
+							actionBtn = Button("Action").Tooltip("Run action").AutoFocus()
+						}
+					}
+					if mode == "modal_overlay_autofocus" {
+						Show(open, func() {
+							Overlay(func() {
+								Column().Modal().OverlayShortcut(0, KeyEscape, func() { open.Set(false) }).Children(body)
+							})
+						})
+					} else {
+						Dialog(open, func(panel Element) { body() })
+					}
+				}, 480, 360)
 
-		tt.Key(0, KeyTab)
-		tt.Key(0, KeyEnter)
-		tt.Frame()
-		tt.Key(0, KeyEscape)
-		tt.Frame()
-		if open.Peek() {
-			t.Fatal("first Escape did not close dialog with AutoFocus tipped button")
+				tt.Key(0, KeyTab)
+				tt.Key(0, KeyEnter)
+				tt.Frame()
+
+				if !actionBtn.Focused() || !actionBtn.FocusVisible() {
+					t.Fatalf("Action button: focused=%v visible=%v, want both true", actionBtn.Focused(), actionBtn.FocusVisible())
+				}
+				if tt.HasText("Run action") {
+					t.Fatalf("tooltip flashed on frame 0 for %s; texts=%q", mode, tt.Texts())
+				}
+
+				// Manual Tab away and back to Action shows its focus tooltip normally.
+				tt.Key(0, KeyTab)
+				tt.Key(0, KeyTab)
+				if !actionBtn.Focused() || !tt.HasText("Run action") {
+					t.Fatalf("manual Tab back to Action: focused=%v texts=%q", actionBtn.Focused(), tt.Texts())
+				}
+
+				// First Escape closes the dialog.
+				tt.Key(0, KeyEscape)
+				tt.Frame()
+				if open.Peek() {
+					t.Fatal("first Escape did not close dialog with AutoFocus tipped button")
+				}
+			})
 		}
 	})
 

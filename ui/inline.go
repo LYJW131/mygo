@@ -40,7 +40,7 @@ type inliner interface {
 	runRect(id nodeID) Rect
 	// focusRun gives the keyboard focus to link run id of a RichText
 	// (richtext_compose.go).
-	focusRun(id nodeID, options []FocusOptions)
+	focusRun(id nodeID, auto bool, options []FocusOptions)
 	// focusedRun returns the focused link run inside RichText p, or 0.
 	focusedRun(p nodeID) nodeID
 	// posed reports whether a run of text id has a pose, which may show

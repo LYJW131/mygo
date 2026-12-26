@@ -584,6 +584,10 @@ type engine struct {
 	// focusAfter is the focus given to an element held back (AfterExits),
 	// which it takes once it shows, unless the focus moved meanwhile.
 	focusAfter *heldFocus
+	// openingLayer is the layer whose content callback is running inside
+	// pushLayer, so synchronous Focus calls inside an opening modal share
+	// autoFocusModal's initial focus tooltip suppression.
+	openingLayer *layer
 	// zoom is the content's zoom and the window's own size (zoom.go), nil
 	// until the view zooms. Size and Scale make their signals on first read.
 	zoom     *zoomState
@@ -2204,6 +2208,10 @@ func (el Element) LayoutBounds() Rect {
 //
 //	cell.Focus(ui.FocusOptions{PreventScroll: true})
 func (el Element) Focus(options ...FocusOptions) {
+	el.focus(false, options...)
+}
+
+func (el Element) focus(auto bool, options ...FocusOptions) {
 	if len(options) > 1 {
 		panic("ui: Focus takes at most one FocusOptions")
 	}
@@ -2211,13 +2219,13 @@ func (el Element) Focus(options ...FocusOptions) {
 		e := el.c.e
 		if e.n(id).kind == kindRun {
 			if e.inline != nil {
-				e.inline.focusRun(id, options)
+				e.inline.focusRun(id, auto, options)
 			}
 			return
 		}
 		if e.heldIn(id) {
 			// Unseen until its siblings left: it takes it as it shows.
-			e.focusAfter = &heldFocus{el, e.n(id).gen, options}
+			e.focusAfter = &heldFocus{el: el, gen: e.n(id).gen, opts: options, auto: auto}
 			return
 		}
 		moved := e.focused != id
@@ -2227,6 +2235,10 @@ func (el Element) Focus(options ...FocusOptions) {
 		visible := e.focusVisible
 		if len(options) > 0 {
 			visible = (visible || options[0].FocusVisible) && !options[0].NoRing
+		}
+		openingModal := e.openingLayer != nil && e.openingLayer.flags&layerModal != 0 && e.within(id, e.openingLayer.root)
+		if (auto || openingModal) && e.tips != nil {
+			e.tips.suppressFocus(id)
 		}
 		e.setFocus(id, visible)
 		if moved && e.focused == id && e.pressed == 0 && (len(options) == 0 || !options[0].PreventScroll) {

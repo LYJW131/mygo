@@ -213,7 +213,12 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 	e.wake()
 	l.owner = reactive.NewRoot()
 	root := Element{c: c, id: l.root, gen: e.n(l.root).gen}
-	l.owner.Run(func() { c.in(l.root, 0, func() { fn(root) }) })
+	prevOpening := e.openingLayer
+	e.openingLayer = l
+	func() {
+		defer func() { e.openingLayer = prevOpening }()
+		l.owner.Run(func() { c.in(l.root, 0, func() { fn(root) }) })
+	}()
 	if l.panel == 0 && l.flags&layerFill == 0 {
 		l.panel = l.root
 	}
@@ -221,14 +226,18 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 		// Opened from inside a hidden element: hidden with it.
 		e.muteLayer(l, true)
 	}
-	if l.flags&layerModal != 0 && !e.within(e.focused, l.root) {
-		// The focus goes into a modal layer: to its first element that
-		// takes it, or else to its panel, which then has the keys.
-		to := e.firstFocusable(l.root)
-		if to == 0 {
-			to = l.panel
+	if l.flags&layerModal != 0 {
+		if !e.within(e.focused, l.root) {
+			// The focus goes into a modal layer: to its first element that
+			// takes it, or else to its panel, which then has the keys.
+			to := e.firstFocusable(l.root)
+			if to == 0 {
+				to = l.panel
+			}
+			e.autoFocusModal(to)
+		} else if e.focused != 0 && e.tips != nil {
+			e.tips.suppressFocus(e.focused)
 		}
-		e.autoFocusModal(to)
 	}
 }
 

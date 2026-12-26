@@ -570,10 +570,14 @@ func (t *tipState) layerOpened(l *layer) {
 }
 
 // suppressFocus keeps the focus tooltip of id from showing immediately
-// when a modal layer automatically moves focus onto it at open, without
-// suppressing hover tooltips on id or future keyboard navigation back to it.
+// when a modal layer or AutoFocus automatically moves focus onto it,
+// without suppressing hover tooltips on id or future keyboard navigation
+// back to it.
 func (t *tipState) suppressFocus(id nodeID) {
 	t.quietFocus = id
+	if t.shown == id && t.hover != id {
+		t.hide()
+	}
 }
 
 // escapeUnder reports whether another layer at or above the topmost modal

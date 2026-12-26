@@ -241,14 +241,14 @@ func (ic inlineCode) runRect(id nodeID) Rect {
 	return linkBox(lay, box, l, top, start, end, false)
 }
 
-func (ic inlineCode) focusRun(id nodeID, options []FocusOptions) {
+func (ic inlineCode) focusRun(id nodeID, auto bool, options []FocusOptions) {
 	e := ic.e
 	p := e.paraOf(e.n(id).parent)
 	if p == 0 || !e.runShown(id) || e.disabledIn(id, 0) || !e.shown(p) || e.inert(p) {
 		return
 	}
 	if e.heldIn(p) {
-		e.focusAfter = &heldFocus{Element{c: e.ctx, id: id, gen: e.n(id).gen}, e.n(id).gen, options}
+		e.focusAfter = &heldFocus{el: Element{c: e.ctx, id: id, gen: e.n(id).gen}, gen: e.n(id).gen, opts: options, auto: auto}
 		return
 	}
 	tn := e.textNode(p)
@@ -266,6 +266,10 @@ func (ic inlineCode) focusRun(id nodeID, options []FocusOptions) {
 		return
 	}
 	moved := e.focused != p || tn.fl != k
+	openingModal := e.openingLayer != nil && e.openingLayer.flags&layerModal != 0 && e.within(p, e.openingLayer.root)
+	if (auto || openingModal) && e.tips != nil {
+		e.tips.suppressFocus(p)
+	}
 	e.setFocus(p, e.focusVisible || len(options) > 0 && options[0].FocusVisible)
 	if e.focused != p {
 		return
