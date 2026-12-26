@@ -4,6 +4,7 @@ package linux
 
 import (
 	"testing"
+	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -213,6 +214,68 @@ func TestSetBoundsTakesTheWindowManagersPlace(t *testing.T) {
 		w.xConfigured(false, 101)
 		if w.requested == nil {
 			t.Fatal("a window shown again took the window manager's place")
+		}
+	})
+}
+
+// TestUnboundSizesOptIn checks that GTK 4's work-area/compositor bounds
+// clamping stays enabled by default, and is lifted only when
+// MYGO_UNBOUND_WINDOW_SIZES=1 is set explicitly.
+func TestUnboundSizesOptIn(t *testing.T) {
+	t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", "")
+	if unboundSizesEnabled() {
+		t.Fatal("unboundSizesEnabled() = true by default, want false")
+	}
+	t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", "0")
+	if unboundSizesEnabled() {
+		t.Fatal("unboundSizesEnabled() = true for 0, want false")
+	}
+	t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", "1")
+	if !unboundSizesEnabled() {
+		t.Fatal("unboundSizesEnabled() = false for 1, want true")
+	}
+}
+
+// TestComputeSizeRespectsClampedWorkAreaAndMinSize checks that after GTK 4
+// clamps a window's default size to a short display's work-area bounds,
+// computeSize preserves the clamped size unless a minimum size requires more.
+func TestComputeSizeRespectsClampedWorkAreaAndMinSize(t *testing.T) {
+	savedSetSize := gdkToplevelSizeSetSize
+	t.Cleanup(func() { gdkToplevelSizeSetSize = savedSetSize })
+
+	type gdkToplevelSize struct {
+		boundsW, boundsH int32
+		width, height    int32
+		minW, minH       int32
+		shadowValid      int32
+		shadowL, shadowR int32
+		shadowT, shadowB int32
+	}
+
+	t.Run("clamped size above minimum stays clamped", func(t *testing.T) {
+		called := false
+		gdkToplevelSizeSetSize = func(_ ptr, w, h int32) {
+			called = true
+			t.Errorf("unexpected gdkToplevelSizeSetSize(%d, %d)", w, h)
+		}
+		sz := gdkToplevelSize{boundsW: 1280, boundsH: 528, width: 1280, height: 528}
+		w := &window{opts: &platform.WindowOptions{}, minW: 820, minH: 500}
+		w.computeSize(ptr(uintptr(unsafe.Pointer(&sz))))
+		if called {
+			t.Fatal("computeSize altered a clamped size that already satisfied min limits")
+		}
+	})
+
+	t.Run("clamped size below minimum raises to minimum", func(t *testing.T) {
+		var gotW, gotH int32
+		gdkToplevelSizeSetSize = func(_ ptr, w, h int32) {
+			gotW, gotH = w, h
+		}
+		sz := gdkToplevelSize{boundsW: 1280, boundsH: 528, width: 1280, height: 528}
+		w := &window{opts: &platform.WindowOptions{}, minW: 820, minH: 560}
+		w.computeSize(ptr(uintptr(unsafe.Pointer(&sz))))
+		if gotW != 1280 || gotH != 560 {
+			t.Errorf("gdkToplevelSizeSetSize got %dx%d, want 1280x560", gotW, gotH)
 		}
 	})
 }

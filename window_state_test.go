@@ -510,6 +510,97 @@ func TestWindowStateFitsDisplay(t *testing.T) {
 	}
 }
 
+// TestWindowStateInitialClampOnShortDisplay checks that when a window with a
+// StateKey opens for the first time (no saved state yet) on a short or narrow
+// display, its default initial size is clamped to the target display's work
+// area while respecting MinSize.
+func TestWindowStateInitialClampOnShortDisplay(t *testing.T) {
+	short := platform.Display{
+		Primary:     true,
+		Bounds:      platform.Rect{Width: 1280, Height: 560},
+		WorkArea:    platform.Rect{Y: 32, Width: 1280, Height: 528},
+		ScaleFactor: 1,
+	}
+	largeSecondary := platform.Display{
+		Bounds:      platform.Rect{X: 1280, Width: 2560, Height: 1440},
+		WorkArea:    platform.Rect{X: 1280, Y: 32, Width: 2560, Height: 1408},
+		ScaleFactor: 1,
+	}
+	for _, tc := range []struct {
+		name     string
+		displays []platform.Display
+		opts     platform.WindowOptions
+		wantW    int
+		wantH    int
+	}{
+		{
+			name:     "short display clamps oversized height",
+			displays: []platform.Display{short},
+			opts:     platform.WindowOptions{Width: 1280, Height: 800, Center: true},
+			wantW:    1280, wantH: 528,
+		},
+		{
+			name:     "short display respects min height above work area",
+			displays: []platform.Display{short},
+			opts:     platform.WindowOptions{Width: 1280, Height: 800, Center: true, MinSize: platform.Size{Width: 820, Height: 560}},
+			wantW:    1280, wantH: 560,
+		},
+		{
+			name:     "short display clamps down to work area when min fits",
+			displays: []platform.Display{short},
+			opts:     platform.WindowOptions{Width: 1280, Height: 800, Center: true, MinSize: platform.Size{Width: 820, Height: 500}},
+			wantW:    1280, wantH: 528,
+		},
+		{
+			name:     "narrow display clamps width and respects min width",
+			displays: []platform.Display{{Primary: true, WorkArea: platform.Rect{Width: 800, Height: 500}, ScaleFactor: 1}},
+			opts:     platform.WindowOptions{Width: 1280, Height: 800, Center: true, MinSize: platform.Size{Width: 820, Height: 400}},
+			wantW:    820, wantH: 500,
+		},
+		{
+			name:     "window fitting work area keeps requested size",
+			displays: []platform.Display{short},
+			opts:     platform.WindowOptions{Width: 900, Height: 480, Center: true},
+			wantW:    900, wantH: 480,
+		},
+		{
+			name:     "positioned on larger secondary display uses its work area",
+			displays: []platform.Display{short, largeSecondary},
+			opts:     platform.WindowOptions{X: 1400, Y: 100, Width: 1280, Height: 800, Center: false},
+			wantW:    1280, wantH: 800,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.opts
+			fitInitialWindowSize(&p, &dipBackend{displays: tc.displays})
+			if p.Width != tc.wantW || p.Height != tc.wantH {
+				t.Errorf("fitted size = %dx%d, want %dx%d", p.Width, p.Height, tc.wantW, tc.wantH)
+			}
+		})
+	}
+
+	// End-to-end through NewWindow + restoreWindowState when no state is saved.
+	setDisplays(t, short)
+	forget := func() {
+		windowStates.loaded, windowStates.byKey, windowStates.dirty, windowStates.cleared = false, nil, false, false
+	}
+	onMain(forget)
+	store := &memoryStates{states: map[string]WindowState{}}
+	App.SetWindowStateStore(store)
+	t.Cleanup(func() {
+		onMain(forget)
+		App.SetWindowStateStore(nil)
+	})
+	_, fw := testWindow(t, WindowOptions{StateKey: "short-first-launch", Width: 1280, Height: 800, MinWidth: 820, MinHeight: 500})
+	if o := fw.Opts; o.Width != 1280 || o.Height != 528 {
+		t.Errorf("first launch on short display = %dx%d, want 1280x528", o.Width, o.Height)
+	}
+	_, fw = testWindow(t, WindowOptions{StateKey: "short-min-wins", Width: 1280, Height: 800, MinWidth: 820, MinHeight: 560})
+	if o := fw.Opts; o.Width != 1280 || o.Height != 560 {
+		t.Errorf("first launch respecting MinHeight = %dx%d, want 1280x560", o.Width, o.Height)
+	}
+}
+
 // TestWindowStatePixelCapture captures a window's DIPs and pixels
 // together, and keeps both while the window is maximized, full screen or
 // minimized, or the system gives no pixels.

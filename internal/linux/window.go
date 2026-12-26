@@ -8,6 +8,7 @@ import (
 	_ "image/jpeg" // icons
 	_ "image/png"
 	"math"
+	"os"
 	"slices"
 	"unsafe"
 
@@ -791,16 +792,22 @@ func (w *window) SetAspectRatio(ratio float64) {
 	w.applyGeometry()
 }
 
+// unboundSizesEnabled reports whether the process explicitly opted out of
+// GTK 4's work-area/compositor bounds clamping on compute-size (for tests
+// that intentionally ask for windows larger than the display).
+func unboundSizesEnabled() bool {
+	return os.Getenv("MYGO_UNBOUND_WINDOW_SIZES") == "1"
+}
+
 // unboundSizes has GTK size windows as they were asked to be, larger than
-// the work area too: GTK 4 gives a window no more than the bounds GDK
-// hands its compute-size signal (gtk_window_compute_default_size), the
-// work area on X11 and what the compositor suggests on Wayland, which
-// GTK 3 and the other platforms leave to the window manager. An emission
-// hook runs before GTK's handler, which the window connects as it
-// realizes, before any of the backend's: it lifts the bounds of the
-// backend's windows. Other windows (GTK's dialogs) keep them, and every
-// window its natural size within them, as the backend's have a default
-// size.
+// the work area too, when MYGO_UNBOUND_WINDOW_SIZES=1 opts in: by default
+// GTK 4 keeps a window within the bounds GDK hands its compute-size signal
+// (gtk_window_compute_default_size), the work area on X11 and what the
+// compositor suggests on Wayland. An emission hook runs before GTK's
+// handler, which the window connects as it realizes, before any of the
+// backend's: it lifts the bounds of the backend's windows. Other windows
+// (GTK's dialogs) keep them, and every window its natural size within them,
+// as the backend's have a default size.
 func unboundSizes() {
 	var lookup func(name *byte, itype ptr) uint32
 	var addHook func(signal, detail uint32, hook, data, destroy ptr) uint64
@@ -1932,7 +1939,9 @@ func at[T any](p ptr, offset uintptr) *T {
 func initWindowCallbacks() {
 	initGTK4Callbacks()
 	initWebCallbacks()
-	unboundSizes()
+	if unboundSizesEnabled() {
+		unboundSizes()
+	}
 	b := func() *Backend { return theBackend }
 	cbCloseRequest = purego.NewCallback(func(win, data ptr) bool {
 		if w := b().window(data); w != nil {
