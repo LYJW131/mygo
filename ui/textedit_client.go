@@ -240,6 +240,7 @@ func (ed *textEdit) SetMarkedText(r *TextInputRange, s string, selected TextInpu
 		return
 	}
 	keptComposing := false
+	prevComposing := ed.composing
 	if ed.composing == "" || r != nil {
 		if !ed.tx {
 			// The composition is one step of the history, from the text
@@ -282,6 +283,9 @@ func (ed *textEdit) SetMarkedText(r *TextInputRange, s string, selected TextInpu
 	selected.End = UTF16Len(s[:UTF16ByteOffset(s, selected.End)])
 	if keptComposing {
 		ed.composing = s
+		if prevComposing != s {
+			ed.e.changed(ed.composeTextSig)
+		}
 	} else {
 		ed.setComposing(s)
 	}
@@ -446,11 +450,15 @@ func (ed *textEdit) describe(an *platform.AccessNode) {
 }
 
 // setComposing sets what the input method composes, telling those
-// reading Composing as composing starts or ends.
+// reading Composing as composing starts or ends and those reading
+// ComposingText whenever the composing text changes.
 func (ed *textEdit) setComposing(s string) {
-	was := ed.composing != ""
+	was := ed.composing
 	ed.composing = s
-	if was != (s != "") {
+	if (was != "") != (s != "") {
 		ed.e.changed(ed.composeSig)
+	}
+	if was != s {
+		ed.e.changed(ed.composeTextSig)
 	}
 }

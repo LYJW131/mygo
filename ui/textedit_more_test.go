@@ -372,3 +372,54 @@ func TestTextAreaInputMethodClient(t *testing.T) {
 		t.Fatal("the composition is not one step", s.Peek())
 	}
 }
+
+func TestComposingTextTracksPreeditChanges(t *testing.T) {
+	s := NewSignal("")
+	var area *TextAreaElement
+	var seenText []string
+	boolChanges := 0
+	tt := NewTester(func() {
+		area = TextArea(s)
+		area.AutoFocus()
+		Watch(area.Composing, func(bool, bool) { boolChanges++ })
+		Watch(area.ComposingText, func(v, _ string) { seenText = append(seenText, v) })
+	}, 300, 120)
+	defer tt.Close()
+	tt.Frame()
+	boolChanges = 0
+	seenText = nil
+
+	tt.Compose("zh", 2)
+	tt.Compose("zhou'jie", 8)
+	tt.Compose("zhou'jie'lun", 12)
+	if got := area.ComposingText(); got != "zhou'jie'lun" {
+		t.Fatalf("ComposingText = %q, want zhou'jie'lun", got)
+	}
+	if boolChanges != 1 {
+		t.Fatalf("Composing() fired %d times while staying active, want 1", boolChanges)
+	}
+	tt.Type("周杰伦")
+	if got := area.ComposingText(); got != "" || s.Peek() != "周杰伦" {
+		t.Fatalf("after commit: ComposingText=%q value=%q", got, s.Peek())
+	}
+	if boolChanges != 2 {
+		t.Fatalf("Composing() fired %d times after commit, want 2", boolChanges)
+	}
+	want := []string{"zh", "zhou'jie", "zhou'jie'lun", ""}
+	if len(seenText) != len(want) {
+		t.Fatalf("seenText = %q, want %q", seenText, want)
+	}
+	for i := range want {
+		if seenText[i] != want[i] {
+			t.Fatalf("seenText[%d] = %q, want %q (all=%q)", i, seenText[i], want[i], seenText)
+		}
+	}
+
+	// ReplaceText while composing clears ComposingText cleanly.
+	tt.Compose("mijin", 5)
+	area.ReplaceText(0, len([]rune(s.Peek())), "米津玄師")
+	tt.Frame()
+	if got := area.ComposingText(); got != "" || s.Peek() != "米津玄師" {
+		t.Fatalf("after ReplaceText: ComposingText=%q value=%q", got, s.Peek())
+	}
+}

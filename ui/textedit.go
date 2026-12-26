@@ -78,8 +78,10 @@ type textEdit struct {
 	composeAt  int
 	composeSel TextInputRange
 	// composeSig tells those reading Composing that composing started
-	// or ended.
-	composeSig changeSig
+	// or ended; composeTextSig tells those reading ComposingText that
+	// the composing text changed.
+	composeSig     changeSig
+	composeTextSig changeSig
 	// imeBase is the start of the paragraph input methods last read.
 	imeBase int
 

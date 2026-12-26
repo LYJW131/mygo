@@ -255,6 +255,18 @@ func (ed *textEdit) isComposing() bool {
 	return ed.composing != ""
 }
 
+// ComposingText returns the text an input method is currently composing
+// in the input, or "" when no composition is active. It is reactive: a
+// binding, memo or effect reading it runs again whenever the composing
+// text changes.
+func (t *TextInputElement) ComposingText() string { return t.ed.composingText() }
+
+// composingText returns the text being composed, tracked.
+func (ed *textEdit) composingText() string {
+	readChanges(&ed.composeTextSig)
+	return ed.composing
+}
+
 // ReadOnly keeps the text from being changed while on is true: it can
 // still be selected and copied. It takes a bool, or a function, signal or
 // memo giving one.

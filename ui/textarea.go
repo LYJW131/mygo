@@ -69,6 +69,11 @@ type TextAreaElement struct {
 // as TextInputElement.Composing does for an input.
 func (t *TextAreaElement) Composing() bool { return t.ed.isComposing() }
 
+// ComposingText returns the text an input method is currently composing
+// in the area, or "" when no composition is active, as
+// TextInputElement.ComposingText does for an input.
+func (t *TextAreaElement) ComposingText() string { return t.ed.composingText() }
+
 // Lines makes the text area as high as its text, wrapped at its width,
 // from min lines up to max, past which it scrolls, as a message field
 // grows with what is typed: ui.TextArea(draft).Lines(1, 8). Its
