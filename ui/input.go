@@ -1428,11 +1428,17 @@ func (e *engine) key(k KeyEvent) bool {
 	// (SetSpatialFocus) or among a focus group's (FocusGroup), and the
 	// keys of overlays (OverlayShortcut).
 	if e.spatial != nil && e.spatial.key(k, false) || e.groupKeys != nil && e.groupKeys(k) || e.overlayKeys != nil && e.overlayKeys(k) {
+		if k.Key == KeyEscape && k.Mods == 0 && e.tips != nil {
+			e.tips.escaped()
+		}
 		return true
 	}
 	// Escape closes the layer on top, the menu key or Shift+F10 opens the
 	// context menu of the focus.
 	if k.Key == KeyEscape && k.Mods == 0 && e.escapeLayer() {
+		if e.tips != nil {
+			e.tips.escaped()
+		}
 		return true
 	}
 	if (k.Key == KeyContextMenu && k.Mods == 0 || k.Key == KeyF10 && k.Mods == Shift) && e.focused != 0 {

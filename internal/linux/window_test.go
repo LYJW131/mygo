@@ -4,6 +4,7 @@ package linux
 
 import (
 	"testing"
+	"unsafe"
 
 	"github.com/egoist/mygo/internal/platform"
 )
@@ -215,4 +216,224 @@ func TestSetBoundsTakesTheWindowManagersPlace(t *testing.T) {
 			t.Fatal("a window shown again took the window manager's place")
 		}
 	})
+}
+
+// TestUnboundSizesOptIn checks that GTK 4's work-area/compositor bounds
+// clamping stays enabled by default, and is lifted only when
+// MYGO_UNBOUND_WINDOW_SIZES=1 is set explicitly.
+func TestUnboundSizesOptIn(t *testing.T) {
+	t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", "")
+	if unboundSizesEnabled() {
+		t.Fatal("unboundSizesEnabled() = true by default, want false")
+	}
+	t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", "0")
+	if unboundSizesEnabled() {
+		t.Fatal("unboundSizesEnabled() = true for 0, want false")
+	}
+	t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", "1")
+	if !unboundSizesEnabled() {
+		t.Fatal("unboundSizesEnabled() = false for 1, want true")
+	}
+}
+
+// TestComputeSizeRespectsClampedWorkAreaAndMinSize checks that after GTK 4
+// clamps a window's default size to a short display's work-area bounds,
+// computeSize preserves the clamped size unless a minimum size requires more.
+func TestComputeSizeRespectsClampedWorkAreaAndMinSize(t *testing.T) {
+	savedSetSize := gdkToplevelSizeSetSize
+	t.Cleanup(func() { gdkToplevelSizeSetSize = savedSetSize })
+
+	type gdkToplevelSize struct {
+		boundsW, boundsH int32
+		width, height    int32
+		minW, minH       int32
+		shadowValid      int32
+		shadowL, shadowR int32
+		shadowT, shadowB int32
+	}
+
+	t.Run("clamped size above minimum stays clamped", func(t *testing.T) {
+		called := false
+		gdkToplevelSizeSetSize = func(_ ptr, w, h int32) {
+			called = true
+			t.Errorf("unexpected gdkToplevelSizeSetSize(%d, %d)", w, h)
+		}
+		sz := gdkToplevelSize{boundsW: 1280, boundsH: 528, width: 1280, height: 528}
+		w := &window{opts: &platform.WindowOptions{}, minW: 820, minH: 500}
+		w.computeSize(ptr(uintptr(unsafe.Pointer(&sz))))
+		if called {
+			t.Fatal("computeSize altered a clamped size that already satisfied min limits")
+		}
+	})
+
+	t.Run("clamped size below minimum raises to minimum", func(t *testing.T) {
+		var gotW, gotH int32
+		gdkToplevelSizeSetSize = func(_ ptr, w, h int32) {
+			gotW, gotH = w, h
+		}
+		sz := gdkToplevelSize{boundsW: 1280, boundsH: 528, width: 1280, height: 528}
+		w := &window{opts: &platform.WindowOptions{}, minW: 820, minH: 560}
+		w.computeSize(ptr(uintptr(unsafe.Pointer(&sz))))
+		if gotW != 1280 || gotH != 560 {
+			t.Errorf("gdkToplevelSizeSetSize got %dx%d, want 1280x560", gotW, gotH)
+		}
+	})
+}
+
+// TestCenteredInWorkArea verifies that X11 centering computes coordinates from
+// the work-area-clamped effective window size and keeps the origin inside the
+// work area, preventing oversized frameless windows on short/narrow displays
+// from mapping with negative/off-screen origins (e.g. {-125, -135} for
+// 1150x810 on a 900x540 work area).
+func TestCenteredInWorkArea(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		bounds    platform.Rect
+		area      platform.Rect
+		minW      int32
+		minH      int32
+		frame     extents
+		unbound   bool
+		wantX     int
+		wantY     int
+		wantInBox bool
+	}{
+		{
+			name:      "oversized frameless 1150x810 on 900x540 work area",
+			bounds:    platform.Rect{Width: 1150, Height: 810},
+			area:      platform.Rect{X: 0, Y: 0, Width: 900, Height: 540},
+			wantX:     0, wantY: 0, wantInBox: true,
+		},
+		{
+			name:      "oversized window respects top panel work area offset",
+			bounds:    platform.Rect{Width: 1150, Height: 810},
+			area:      platform.Rect{X: 16, Y: 32, Width: 900, Height: 508},
+			wantX:     16, wantY: 32, wantInBox: true,
+		},
+		{
+			name:      "partially oversized centers fitting axis and clamps overflowing axis",
+			bounds:    platform.Rect{Width: 700, Height: 810},
+			area:      platform.Rect{X: 0, Y: 32, Width: 900, Height: 508},
+			wantX:     100, wantY: 32, wantInBox: true,
+		},
+		{
+			name:      "minSize larger than work area still clamps origin to work area top-left",
+			bounds:    platform.Rect{Width: 1150, Height: 810},
+			area:      platform.Rect{X: 20, Y: 32, Width: 900, Height: 508},
+			minW:      960, minH: 600,
+			wantX:     20, wantY: 32, wantInBox: true,
+		},
+		{
+			name:      "window fitting work area centers normally",
+			bounds:    platform.Rect{Width: 600, Height: 400},
+			area:      platform.Rect{X: 100, Y: 40, Width: 900, Height: 540},
+			wantX:     250, wantY: 110, wantInBox: true,
+		},
+		{
+			name:    "unboundSizes opt-in preserves raw unclamped centering",
+			bounds:  platform.Rect{Width: 1150, Height: 810},
+			area:    platform.Rect{X: 0, Y: 0, Width: 900, Height: 540},
+			unbound: true,
+			wantX:   -125, wantY: -135,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			x, y := centeredInWorkArea(tc.bounds, tc.area, tc.minW, tc.minH, tc.frame, tc.unbound)
+			if x != tc.wantX || y != tc.wantY {
+				t.Fatalf("centeredInWorkArea() = (%d, %d), want (%d, %d)", x, y, tc.wantX, tc.wantY)
+			}
+			if tc.wantInBox {
+				if x < tc.area.X || y < tc.area.Y {
+					t.Errorf("origin (%d, %d) is outside work area top-left (%d, %d)", x, y, tc.area.X, tc.area.Y)
+				}
+				clampedW := min(tc.bounds.Width, max(tc.area.Width, int(tc.minW+tc.frame.left+tc.frame.right)))
+				clampedH := min(tc.bounds.Height, max(tc.area.Height, int(tc.minH+tc.frame.top+tc.frame.bottom)))
+				if clampedW <= tc.area.Width && x+clampedW > tc.area.X+tc.area.Width {
+					t.Errorf("window right edge %d exceeds work area right %d", x+clampedW, tc.area.X+tc.area.Width)
+				}
+				if clampedH <= tc.area.Height && y+clampedH > tc.area.Y+tc.area.Height {
+					t.Errorf("window bottom edge %d exceeds work area bottom %d", y+clampedH, tc.area.Y+tc.area.Height)
+				}
+			}
+		})
+	}
+}
+
+// TestCenterUsesClampedWorkAreaOnX11 exercises window.Center() end-to-end on
+// an unmapped X11 frameless 1150x810 window over a 900x540 work area (as on
+// Xvfb 900x540 during cbWindowRealize before GTK 4 compute-size clamps it),
+// confirming xMove receives (area.X, area.Y) rather than (-125, -135).
+func TestCenterUsesClampedWorkAreaOnX11(t *testing.T) {
+	savedMapped := gtkWidgetGetMapped
+	savedResizable := gtkWindowGetResizable
+	savedNative := gtkWidgetGetNative
+	savedSurface := gtkNativeGetSurface
+	savedDisplay := gdkDisplayGetDefault
+	savedWorkArea := primaryWorkArea
+	savedXlib := xlib
+	t.Cleanup(func() {
+		gtkWidgetGetMapped = savedMapped
+		gtkWindowGetResizable = savedResizable
+		gtkWidgetGetNative = savedNative
+		gtkNativeGetSurface = savedSurface
+		gdkDisplayGetDefault = savedDisplay
+		primaryWorkArea = savedWorkArea
+		xlib = savedXlib
+	})
+
+	gtkWidgetGetMapped = func(ptr) bool { return false }
+	gtkWindowGetResizable = func(ptr) bool { return true }
+	gtkWidgetGetNative = func(ptr) ptr { return 1 }
+	gtkNativeGetSurface = func(ptr) ptr { return 1 }
+	gdkDisplayGetDefault = func() ptr { return 0 } // scale 1
+	xlib.ok = true
+	var movedX, movedY int32
+	var moveCalls int
+	xlib.nextRequest = func(ptr) uint64 { return 1 }
+	xlib.moveWindow = func(_ ptr, _ uint64, x, y int32) int32 {
+		moveCalls++
+		movedX, movedY = x, y
+		return 0
+	}
+	xlib.flush = func(ptr) int32 { return 0 }
+
+	t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", "")
+	for _, tc := range []struct {
+		name  string
+		area  platform.Rect
+		wantX int32
+		wantY int32
+	}{
+		{"Xvfb 900x540 origin 0,0", platform.Rect{X: 0, Y: 0, Width: 900, Height: 540}, 0, 0},
+		{"work area with top panel", platform.Rect{X: 0, Y: 32, Width: 900, Height: 508}, 0, 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			primaryWorkArea = func() platform.Rect { return tc.area }
+			moveCalls, movedX, movedY = 0, -999, -999
+			b := &Backend{onX11: true}
+			b.x11ID = func(ptr) ptr { return 42 }
+			w := &window{
+				b:          b,
+				win:        1,
+				opts:       &platform.WindowOptions{Frameless: true, Center: true, Width: 1150, Height: 810},
+				width:      1150,
+				height:     810,
+				requested:  &platform.Rect{Width: 1150, Height: 810},
+				placeAgain: true,
+			}
+			w.Center()
+			if moveCalls != 1 {
+				t.Fatalf("xMove calls = %d, want 1", moveCalls)
+			}
+			if movedX != tc.wantX || movedY != tc.wantY {
+				t.Errorf("xMove = (%d, %d), want (%d, %d)", movedX, movedY, tc.wantX, tc.wantY)
+			}
+			if w.x != tc.wantX || w.y != tc.wantY {
+				t.Errorf("w.x, w.y = (%d, %d), want (%d, %d)", w.x, w.y, tc.wantX, tc.wantY)
+			}
+			if w.requested.X != int(tc.wantX) || w.requested.Y != int(tc.wantY) {
+				t.Errorf("w.requested origin = (%d, %d), want (%d, %d)", w.requested.X, w.requested.Y, tc.wantX, tc.wantY)
+			}
+		})
+	}
 }

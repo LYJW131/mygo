@@ -838,9 +838,10 @@ func (s *surface) mods(e js.Value) platform.Modifiers {
 
 // key handles a key going down or up in the textarea. Keys that type text
 // come as text from beforeinput, after this, and keys an input method
-// takes are its own. The browser does nothing of its own with keys but
-// those typing text, copying and pasting, and those of its own (F5, F11,
-// F12, …).
+// takes are its own. Only keys the content handles (and does not keep to
+// type), or while keys are captured, are kept from the browser; browser
+// shortcuts the content leaves unhandled (and F5, F11, F12) stay the
+// browser's.
 func (s *surface) key(e js.Value, down bool) {
 	if down {
 		s.copied = false
@@ -901,7 +902,12 @@ func (s *surface) key(e js.Value, down bool) {
 	if down {
 		kind = platform.KeyPressed
 	}
-	s.send(platform.SurfaceEvent{Kind: kind, Key: k, PhysicalKey: physical, Code: keyCode, Mods: mods, Repeat: e.Get("repeat").Bool()})
+	ev := platform.SurfaceEvent{Kind: kind, Key: k, PhysicalKey: physical, Code: keyCode, Mods: mods, Repeat: e.Get("repeat").Bool()}
+	acted := true
+	if down {
+		ev.Handled = &acted
+	}
+	handled := s.send(ev)
 	if !down {
 		return
 	}
@@ -911,7 +917,7 @@ func (s *surface) key(e js.Value, down bool) {
 		// it does anyway.
 		e.Call("preventDefault")
 	case name == "F5" || name == "F11" || name == "F12":
-	case utf8.RuneCountInString(name) > 1 || primary:
+	case handled && acted:
 		e.Call("preventDefault")
 	}
 }

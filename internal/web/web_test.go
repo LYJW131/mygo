@@ -1213,6 +1213,110 @@ func TestShowOpenDialog(t *testing.T) {
 	}
 }
 
+type keyPreventHandler struct {
+	platform.WindowHandler
+	take     bool
+	setActed bool
+	acted    bool
+	event    platform.SurfaceEvent
+}
+
+func (h *keyPreventHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
+	h.event = ev
+	if h.setActed && ev.Handled != nil {
+		*ev.Handled = h.acted
+	}
+	return h.take
+}
+
+// TestKeyPreventDefault verifies that surface.key only prevents default on
+// keydown when the content actually acted on the key (or keys are captured),
+// leaving unhandled browser shortcuts (Ctrl/Cmd+R/F/±/0/4..9/D/H/P/S,
+// Alt+ArrowLeft/Right, F5/F11/F12) and keys kept for beforeinput/IME alone.
+func TestKeyPreventDefault(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		key, code   string
+		ctrl, meta  bool
+		alt, shift  bool
+		mac         bool
+		down        bool
+		capture     bool
+		take        bool
+		setActed    bool
+		acted       bool
+		wantPrevent bool
+	}{
+		// Unhandled browser primary shortcuts stay with the browser.
+		{name: "unhandled Ctrl+R", key: "r", code: "KeyR", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+F", key: "f", code: "KeyF", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+Plus", key: "+", code: "Equal", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+Minus", key: "-", code: "Minus", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+0", key: "0", code: "Digit0", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+4", key: "4", code: "Digit4", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+9", key: "9", code: "Digit9", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+D", key: "d", code: "KeyD", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+H", key: "h", code: "KeyH", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+P", key: "p", code: "KeyP", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Ctrl+S", key: "s", code: "KeyS", ctrl: true, down: true, wantPrevent: false},
+		{name: "unhandled Cmd+R on macOS", key: "r", code: "KeyR", meta: true, mac: true, down: true, wantPrevent: false},
+		// Unhandled multi-character browser navigation keys stay with the browser.
+		{name: "unhandled Alt+ArrowLeft", key: "ArrowLeft", code: "ArrowLeft", alt: true, down: true, wantPrevent: false},
+		{name: "unhandled Alt+ArrowRight", key: "ArrowRight", code: "ArrowRight", alt: true, down: true, wantPrevent: false},
+		{name: "unhandled ArrowDown", key: "ArrowDown", code: "ArrowDown", down: true, wantPrevent: false},
+		{name: "unhandled F5", key: "F5", code: "F5", down: true, wantPrevent: false},
+		{name: "unhandled F11", key: "F11", code: "F11", down: true, wantPrevent: false},
+		{name: "unhandled F12", key: "F12", code: "F12", down: true, wantPrevent: false},
+		// Browser-reserved function keys stay with the browser unless captured.
+		{name: "handled F5 without capture", key: "F5", code: "F5", down: true, take: true, setActed: true, acted: true, wantPrevent: false},
+		{name: "handled F11 without capture", key: "F11", code: "F11", down: true, take: true, setActed: true, acted: true, wantPrevent: false},
+		{name: "handled F12 without capture", key: "F12", code: "F12", down: true, take: true, setActed: true, acted: true, wantPrevent: false},
+		// Handled app keys and navigation prevent default.
+		{name: "handled Ctrl+K", key: "k", code: "KeyK", ctrl: true, down: true, take: true, setActed: true, acted: true, wantPrevent: true},
+		{name: "handled Tab", key: "Tab", code: "Tab", down: true, take: true, setActed: true, acted: true, wantPrevent: true},
+		{name: "handled Shift+Tab", key: "Tab", code: "Tab", shift: true, down: true, take: true, setActed: true, acted: true, wantPrevent: true},
+		{name: "handled ArrowDown", key: "ArrowDown", code: "ArrowDown", down: true, take: true, setActed: true, acted: true, wantPrevent: true},
+		{name: "handled Backspace", key: "Backspace", code: "Backspace", down: true, take: true, setActed: true, acted: true, wantPrevent: true},
+		{name: "handled Enter", key: "Enter", code: "Enter", down: true, take: true, setActed: true, acted: true, wantPrevent: true},
+		{name: "handled single-key shortcut", key: "k", code: "KeyK", down: true, take: true, setActed: true, acted: true, wantPrevent: true},
+		// Typing keys left to beforeinput/IME must not call preventDefault on keydown.
+		{name: "unhandled typing key", key: "a", code: "KeyA", down: true, take: false, setActed: true, acted: false, wantPrevent: false},
+		{name: "text client keeps typing key for IME", key: "a", code: "KeyA", down: true, take: true, setActed: true, acted: false, wantPrevent: false},
+		// CaptureKeys always prevents default even if the handler returns false.
+		{name: "captured unhandled Ctrl+R", key: "r", code: "KeyR", ctrl: true, down: true, capture: true, take: false, wantPrevent: true},
+		// Keyup never prevents default.
+		{name: "handled keyup", key: "Tab", code: "Tab", down: false, take: true, wantPrevent: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &keyPreventHandler{take: tc.take, setActed: tc.setActed, acted: tc.acted}
+			s := &surface{w: &window{b: &Backend{mac: tc.mac}, h: h}, capture: tc.capture}
+			prevented := false
+			preventFn := js.FuncOf(func(js.Value, []js.Value) any {
+				prevented = true
+				return nil
+			})
+			defer preventFn.Release()
+
+			e := js.Global().Get("Object").New()
+			e.Set("key", tc.key)
+			e.Set("code", tc.code)
+			e.Set("ctrlKey", tc.ctrl)
+			e.Set("metaKey", tc.meta)
+			e.Set("altKey", tc.alt)
+			e.Set("shiftKey", tc.shift)
+			e.Set("isComposing", false)
+			e.Set("keyCode", 0)
+			e.Set("repeat", false)
+			e.Set("preventDefault", preventFn)
+
+			s.key(e, tc.down)
+			if prevented != tc.wantPrevent {
+				t.Errorf("preventDefault = %v, want %v", prevented, tc.wantPrevent)
+			}
+		})
+	}
+}
+
 // testBackend returns a backend whose main goroutine runs the tasks of
 // JavaScript's callbacks (Backend.sync), as Run does, until the test ends.
 func testBackend(t *testing.T) *Backend {

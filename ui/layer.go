@@ -66,6 +66,11 @@ type layer struct {
 	// gets it back as the layer closes with the focus in it.
 	ret    nodeID
 	retGen uint32
+	// trigger, when set (as SelectBase's trigger), is preferred as the
+	// focus return target unless focus was already inside trigger when the
+	// layer opened.
+	trigger    nodeID
+	triggerGen uint32
 	// from is the element the layer was opened from, whose theme it
 	// takes (Themed) when it has no anchor; byFrom says the layer goes
 	// with it, as a context menu does as its page goes.
@@ -187,6 +192,12 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 	l.open, l.gone, l.mirrored = true, false, [2]bool{}
 	l.root = e.alloc(kindBox)
 	l.ret, l.retGen = e.focused, e.n(e.focused).gen
+	if e.alive(l.trigger, l.triggerGen) &&
+		(e.focused == 0 || !e.within(e.focused, l.trigger)) &&
+		e.n(l.trigger).flags&(flagFocusable|flagTextInput) != 0 &&
+		e.shown(l.trigger) && !e.disabledIn(l.trigger, 0) && !e.inert(l.trigger) {
+		l.ret, l.retGen = l.trigger, l.triggerGen
+	}
 	if l.anchor != 0 {
 		l.anchorGen = e.n(l.anchor).gen
 	}
@@ -202,7 +213,12 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 	e.wake()
 	l.owner = reactive.NewRoot()
 	root := Element{c: c, id: l.root, gen: e.n(l.root).gen}
-	l.owner.Run(func() { c.in(l.root, 0, func() { fn(root) }) })
+	prevOpening := e.openingLayer
+	e.openingLayer = l
+	func() {
+		defer func() { e.openingLayer = prevOpening }()
+		l.owner.Run(func() { c.in(l.root, 0, func() { fn(root) }) })
+	}()
 	if l.panel == 0 && l.flags&layerFill == 0 {
 		l.panel = l.root
 	}
@@ -210,15 +226,28 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 		// Opened from inside a hidden element: hidden with it.
 		e.muteLayer(l, true)
 	}
-	if l.flags&layerModal != 0 && !e.within(e.focused, l.root) {
-		// The focus goes into a modal layer: to its first element that
-		// takes it, or else to its panel, which then has the keys.
-		to := e.firstFocusable(l.root)
-		if to == 0 {
-			to = l.panel
+	if l.flags&layerModal != 0 {
+		if !e.within(e.focused, l.root) {
+			// The focus goes into a modal layer: to its first element that
+			// takes it, or else to its panel, which then has the keys.
+			to := e.firstFocusable(l.root)
+			if to == 0 {
+				to = l.panel
+			}
+			e.autoFocusModal(to)
+		} else if e.focused != 0 && e.tips != nil {
+			e.tips.suppressFocus(e.focused)
 		}
-		e.setFocus(to, e.focusVisible)
 	}
+}
+
+// autoFocusModal moves focus into a modal layer as it opens or becomes modal
+// without flashing a zero-delay focus tooltip on its initial focus target.
+func (e *engine) autoFocusModal(to nodeID) {
+	if to != 0 && e.tips != nil {
+		e.tips.suppressFocus(to)
+	}
+	e.setFocus(to, e.focusVisible)
 }
 
 // popLayer closes l, disposing what it made. When the focus was in it, it

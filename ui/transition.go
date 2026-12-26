@@ -1300,6 +1300,7 @@ type heldFocus struct {
 	el   Element
 	gen  uint32
 	opts []FocusOptions
+	auto bool
 }
 
 // heldIn reports whether id, or an element around it, is held back
@@ -1324,7 +1325,7 @@ func (e *engine) heldShows() {
 		e.focusAfter = nil
 	} else if !e.heldIn(id) {
 		e.focusAfter = nil
-		f.el.Focus(f.opts...)
+		f.el.focus(f.auto, f.opts...)
 	}
 }
 

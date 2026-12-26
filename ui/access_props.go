@@ -394,8 +394,8 @@ func (el Element) RoleDescription(s string) Element {
 // opens, as a button opening a list of options (PopupListBox) or a menu
 // (PopupMenu), which Expanded says shows: screen readers read it with the
 // element ("pop-up button", "menu button") and offer to open it.
-// PopupNone takes it back. Menu buttons tell PopupMenu themselves;
-// HasPopup wins over it.
+// PopupNone takes it back. Menu buttons tell PopupMenu and pop-up buttons
+// tell PopupListBox themselves; HasPopup wins over both.
 func (el Element) HasPopup(kind Popup) Element {
 	return el.prop(func(a *accessProps) { a.popup, a.has = kind, a.has|propPopup })
 }

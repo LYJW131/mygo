@@ -510,6 +510,147 @@ func TestWindowStateFitsDisplay(t *testing.T) {
 	}
 }
 
+// TestWindowStateInitialClampOnShortDisplay checks that when a window with a
+// StateKey opens for the first time (no saved state yet) on a short or narrow
+// display, its default initial size is clamped to the target display's work
+// area while respecting MinSize.
+func TestWindowStateInitialClampOnShortDisplay(t *testing.T) {
+	t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", "")
+	short := platform.Display{
+		Primary:     true,
+		Bounds:      platform.Rect{Width: 1280, Height: 560},
+		WorkArea:    platform.Rect{Y: 32, Width: 1280, Height: 528},
+		ScaleFactor: 1,
+	}
+	largeSecondary := platform.Display{
+		Bounds:      platform.Rect{X: 1280, Width: 2560, Height: 1440},
+		WorkArea:    platform.Rect{X: 1280, Y: 32, Width: 2560, Height: 1408},
+		ScaleFactor: 1,
+	}
+	for _, tc := range []struct {
+		name     string
+		displays []platform.Display
+		opts     platform.WindowOptions
+		wantW    int
+		wantH    int
+	}{
+		{
+			name:     "short display clamps oversized height",
+			displays: []platform.Display{short},
+			opts:     platform.WindowOptions{Width: 1280, Height: 800, Center: true},
+			wantW:    1280, wantH: 528,
+		},
+		{
+			name:     "short display respects min height above work area",
+			displays: []platform.Display{short},
+			opts:     platform.WindowOptions{Width: 1280, Height: 800, Center: true, MinSize: platform.Size{Width: 820, Height: 560}},
+			wantW:    1280, wantH: 560,
+		},
+		{
+			name:     "short display clamps down to work area when min fits",
+			displays: []platform.Display{short},
+			opts:     platform.WindowOptions{Width: 1280, Height: 800, Center: true, MinSize: platform.Size{Width: 820, Height: 500}},
+			wantW:    1280, wantH: 528,
+		},
+		{
+			name:     "narrow display clamps width and respects min width",
+			displays: []platform.Display{{Primary: true, WorkArea: platform.Rect{Width: 800, Height: 500}, ScaleFactor: 1}},
+			opts:     platform.WindowOptions{Width: 1280, Height: 800, Center: true, MinSize: platform.Size{Width: 820, Height: 400}},
+			wantW:    820, wantH: 500,
+		},
+		{
+			name:     "window fitting work area keeps requested size",
+			displays: []platform.Display{short},
+			opts:     platform.WindowOptions{Width: 900, Height: 480, Center: true},
+			wantW:    900, wantH: 480,
+		},
+		{
+			name:     "positioned on larger secondary display uses its work area",
+			displays: []platform.Display{short, largeSecondary},
+			opts:     platform.WindowOptions{X: 1400, Y: 100, Width: 1280, Height: 800, Center: false},
+			wantW:    1280, wantH: 800,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := tc.opts
+			fitInitialWindowSize(&p, &dipBackend{displays: tc.displays})
+			if p.Width != tc.wantW || p.Height != tc.wantH {
+				t.Errorf("fitted size = %dx%d, want %dx%d", p.Width, p.Height, tc.wantW, tc.wantH)
+			}
+		})
+	}
+
+	// End-to-end through NewWindow + restoreWindowState when no state is saved.
+	setDisplays(t, short)
+	forget := func() {
+		windowStates.loaded, windowStates.byKey, windowStates.dirty, windowStates.cleared = false, nil, false, false
+	}
+	onMain(forget)
+	store := &memoryStates{states: map[string]WindowState{}}
+	App.SetWindowStateStore(store)
+	t.Cleanup(func() {
+		onMain(forget)
+		App.SetWindowStateStore(nil)
+	})
+	_, fw := testWindow(t, WindowOptions{StateKey: "short-first-launch", Width: 1280, Height: 800, MinWidth: 820, MinHeight: 500})
+	if o := fw.Opts; o.Width != 1280 || o.Height != 528 {
+		t.Errorf("first launch on short display = %dx%d, want 1280x528", o.Width, o.Height)
+	}
+	_, fw = testWindow(t, WindowOptions{StateKey: "short-min-wins", Width: 1280, Height: 800, MinWidth: 820, MinHeight: 560})
+	if o := fw.Opts; o.Width != 1280 || o.Height != 560 {
+		t.Errorf("first launch respecting MinHeight = %dx%d, want 1280x560", o.Width, o.Height)
+	}
+}
+
+// TestWindowStateInitialUnboundOptIn checks that a first-launch window with a
+// fresh StateKey respects MYGO_UNBOUND_WINDOW_SIZES=1 (keeping an oversized
+// 1150x810 window on a 900x540 display), while clamping it to 900x540 when
+// MYGO_UNBOUND_WINDOW_SIZES is unset or "0".
+func TestWindowStateInitialUnboundOptIn(t *testing.T) {
+	small := platform.Display{
+		Primary:     true,
+		Bounds:      platform.Rect{Width: 900, Height: 540},
+		WorkArea:    platform.Rect{Width: 900, Height: 540},
+		ScaleFactor: 1,
+	}
+	setDisplays(t, small)
+	forget := func() {
+		windowStates.loaded, windowStates.byKey, windowStates.dirty, windowStates.cleared = false, nil, false, false
+	}
+	onMain(forget)
+	store := &memoryStates{states: map[string]WindowState{}}
+	App.SetWindowStateStore(store)
+	t.Cleanup(func() {
+		onMain(forget)
+		App.SetWindowStateStore(nil)
+	})
+
+	for _, tc := range []struct {
+		name  string
+		env   string
+		key   string
+		wantW int
+		wantH int
+	}{
+		{name: "default clamps oversized fresh StateKey", env: "", key: "fresh-default", wantW: 900, wantH: 540},
+		{name: "zero clamps oversized fresh StateKey", env: "0", key: "fresh-zero", wantW: 900, wantH: 540},
+		{name: "opt-in keeps oversized fresh StateKey", env: "1", key: "fresh-unbound", wantW: 1150, wantH: 810},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MYGO_UNBOUND_WINDOW_SIZES", tc.env)
+			p := platform.WindowOptions{Width: 1150, Height: 810, Center: true}
+			fitInitialWindowSize(&p, &dipBackend{displays: []platform.Display{small}})
+			if p.Width != tc.wantW || p.Height != tc.wantH {
+				t.Errorf("fitInitialWindowSize = %dx%d, want %dx%d", p.Width, p.Height, tc.wantW, tc.wantH)
+			}
+			_, fw := testWindow(t, WindowOptions{StateKey: tc.key, Width: 1150, Height: 810})
+			if o := fw.Opts; o.Width != tc.wantW || o.Height != tc.wantH {
+				t.Errorf("NewWindow(StateKey=%q) = %dx%d, want %dx%d", tc.key, o.Width, o.Height, tc.wantW, tc.wantH)
+			}
+		})
+	}
+}
+
 // TestWindowStatePixelCapture captures a window's DIPs and pixels
 // together, and keeps both while the window is maximized, full screen or
 // minimized, or the system gives no pixels.

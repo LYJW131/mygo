@@ -8,6 +8,7 @@ import (
 	_ "image/jpeg" // icons
 	_ "image/png"
 	"math"
+	"os"
 	"slices"
 	"unsafe"
 
@@ -791,16 +792,22 @@ func (w *window) SetAspectRatio(ratio float64) {
 	w.applyGeometry()
 }
 
+// unboundSizesEnabled reports whether the process explicitly opted out of
+// GTK 4's work-area/compositor bounds clamping on compute-size (for tests
+// that intentionally ask for windows larger than the display).
+func unboundSizesEnabled() bool {
+	return os.Getenv("MYGO_UNBOUND_WINDOW_SIZES") == "1"
+}
+
 // unboundSizes has GTK size windows as they were asked to be, larger than
-// the work area too: GTK 4 gives a window no more than the bounds GDK
-// hands its compute-size signal (gtk_window_compute_default_size), the
-// work area on X11 and what the compositor suggests on Wayland, which
-// GTK 3 and the other platforms leave to the window manager. An emission
-// hook runs before GTK's handler, which the window connects as it
-// realizes, before any of the backend's: it lifts the bounds of the
-// backend's windows. Other windows (GTK's dialogs) keep them, and every
-// window its natural size within them, as the backend's have a default
-// size.
+// the work area too, when MYGO_UNBOUND_WINDOW_SIZES=1 opts in: by default
+// GTK 4 keeps a window within the bounds GDK hands its compute-size signal
+// (gtk_window_compute_default_size), the work area on X11 and what the
+// compositor suggests on Wayland. An emission hook runs before GTK's
+// handler, which the window connects as it realizes, before any of the
+// backend's: it lifts the bounds of the backend's windows. Other windows
+// (GTK's dialogs) keep them, and every window its natural size within them,
+// as the backend's have a default size.
 func unboundSizes() {
 	var lookup func(name *byte, itype ptr) uint32
 	var addHook func(signal, detail uint32, hook, data, destroy ptr) uint64
@@ -1353,6 +1360,43 @@ func (w *window) DroppedFiles() []string {
 	return paths
 }
 
+// primaryWorkArea returns the primary display's work area; replaced in tests.
+var primaryWorkArea = func() platform.Rect {
+	return platform.PrimaryWorkArea(screen{}.Displays())
+}
+
+// centeredInWorkArea returns the top-left origin that centers a frame of
+// size b inside area. Unless unbound lifted GTK 4's compute-size work-area
+// clamp, an oversized window will be clamped to area (subject to its
+// minimum size) before it maps; compute the centered origin from that
+// effective size and keep the origin inside area so the window never maps
+// with its top-left corner off-screen.
+func centeredInWorkArea(b, area platform.Rect, minW, minH int32, f extents, unbound bool) (x, y int) {
+	w, h := b.Width, b.Height
+	if !unbound && area.Width > 0 && area.Height > 0 {
+		minFrameW, minFrameH := 0, 0
+		if minW > 0 {
+			minFrameW = int(minW + f.left + f.right)
+		}
+		if minH > 0 {
+			minFrameH = int(minH + f.top + f.bottom)
+		}
+		if w > area.Width {
+			w = min(w, max(area.Width, minFrameW))
+		}
+		if h > area.Height {
+			h = min(h, max(area.Height, minFrameH))
+		}
+	}
+	x = area.X + (area.Width-w)/2
+	y = area.Y + (area.Height-h)/2
+	if !unbound && area.Width > 0 && area.Height > 0 {
+		x = max(x, area.X)
+		y = max(y, area.Y)
+	}
+	return x, y
+}
+
 // Center centers the window in the primary display's work area on X11.
 // Wayland compositors place windows themselves.
 func (w *window) Center() {
@@ -1364,8 +1408,9 @@ func (w *window) Center() {
 		return
 	}
 	b := w.Bounds()
-	area := platform.PrimaryWorkArea(screen{}.Displays())
-	x, y := area.X+(area.Width-b.Width)/2, area.Y+(area.Height-b.Height)/2
+	area := primaryWorkArea()
+	minW, minH, _, _ := w.limits()
+	x, y := centeredInWorkArea(b, area, minW, minH, w.frameExtents(), unboundSizesEnabled())
 	w.x, w.y = int32(x), int32(y)
 	if w.requested != nil {
 		// Bounds that GTK has not confirmed yet move with it.
@@ -1932,7 +1977,9 @@ func at[T any](p ptr, offset uintptr) *T {
 func initWindowCallbacks() {
 	initGTK4Callbacks()
 	initWebCallbacks()
-	unboundSizes()
+	if unboundSizesEnabled() {
+		unboundSizes()
+	}
 	b := func() *Backend { return theBackend }
 	cbCloseRequest = purego.NewCallback(func(win, data ptr) bool {
 		if w := b().window(data); w != nil {

@@ -358,7 +358,7 @@ func DateRangeInput(r *Signal[DateRange]) Element {
 		}
 		return i18n.FormatDateRange(locale, dayOf(lo), dayOf(hi), i18n.DateOptions{Skeleton: "yMd"})
 	})
-	el := c.add(kindBox).baseStyle(dateLooks().dateInputStyle).Focusable().Role(RolePopUpButton)
+	el := c.add(kindBox).baseStyle(dateLooks().dateInputStyle).Focusable().Role(RolePopUpButton).HasPopup(PopupDialog).control()
 	id := el.id
 	Effect(func() {
 		v := text.Get()

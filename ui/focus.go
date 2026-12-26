@@ -25,7 +25,7 @@ func (el Element) AutoFocus(options ...FocusOptions) Element {
 			if el.node() == 0 || !e.shown(id) || e.disabledIn(id, 0) || e.inert(id) {
 				return
 			}
-			el.Focus(options...)
+			el.focus(true, options...)
 		})
 		e.wake()
 	}

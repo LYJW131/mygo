@@ -128,14 +128,46 @@ func (f stateFile) SaveWindowStates(states map[string]WindowState) error {
 // restoreWindowState applies the state saved under key to p, if the
 // window would show on a connected display, fitted to that display's
 // work area. Otherwise the window keeps its saved size, as far as the
-// display allows, and is centered.
+// display allows, and is centered. When no state is saved yet, p's
+// initial size is clamped to its target display's work area while
+// respecting its minimum size.
 func restoreWindowState(key string, p *platform.WindowOptions) {
 	loadWindowStates()
 	st, ok := windowStates.byKey[key]
 	if !ok || st.Width <= 0 || st.Height <= 0 {
+		fitInitialWindowSize(p, backend())
 		return
 	}
 	restoreWindowStateFrom(st, p, backend())
+}
+
+// fitInitialWindowSize clamps a newly created window's initial size to
+// its target display's work area while respecting its minimum size.
+// When MYGO_UNBOUND_WINDOW_SIZES=1 opts out of work-area clamping, the
+// requested initial size is kept as-is.
+func fitInitialWindowSize(p *platform.WindowOptions, b platform.Backend) {
+	if os.Getenv("MYGO_UNBOUND_WINDOW_SIZES") == "1" {
+		return
+	}
+	displays := b.Screen().Displays()
+	if len(displays) == 0 {
+		return
+	}
+	var work platform.Rect
+	if p.Center {
+		work = platform.PrimaryWorkArea(displays)
+	} else {
+		work = platform.WorkAreaFor(platform.Rect{X: p.X, Y: p.Y, Width: p.Width, Height: p.Height}, displays)
+	}
+	if work.Width <= 0 || work.Height <= 0 {
+		return
+	}
+	if p.Width > work.Width {
+		p.Width = min(p.Width, max(work.Width, p.MinSize.Width))
+	}
+	if p.Height > work.Height {
+		p.Height = min(p.Height, max(work.Height, p.MinSize.Height))
+	}
 }
 
 // restoreWindowStateFrom applies st to p, through b. A backend that
