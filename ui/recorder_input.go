@@ -161,8 +161,15 @@ func (e *engine) shownTexts() []string {
 		if n.flags&(flagHidden|flagExiting) != 0 {
 			return
 		}
-		if x := e.ext[id]; x != nil && x.label != "" && !e.labelShown(id, x) {
-			out = append(out, x.label)
+		if x := e.ext[id]; x != nil {
+			if x.label != "" && !e.labelShown(id, x) {
+				out = append(out, x.label)
+			}
+			if ed, ok := x.widget.(*textEdit); ok {
+				if s := ed.shown(); s != "" {
+					out = append(out, s)
+				}
+			}
 		}
 		if n.kind == kindText {
 			out = append(out, e.texts[id])

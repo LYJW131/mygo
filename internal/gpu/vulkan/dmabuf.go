@@ -656,18 +656,20 @@ func Prepare(p platform.DMABUFPresenter, ready func()) bool {
 	}
 	go func() {
 		if d, err := acquireDevice(false); err == nil {
-			// No worker borrows a window's renderer or command buffers.
-			var effects sync.WaitGroup
-			if early := scene.EarlyEffects(); len(early) > 0 {
-				effects.Go(func() { d.prepareEffects(early) })
+			if d.dev != 0 {
+				// No worker borrows a window's renderer or command buffers.
+				var effects sync.WaitGroup
+				if early := scene.EarlyEffects(); len(early) > 0 {
+					effects.Go(func() { d.prepareEffects(early) })
+				}
+				// The first frame always needs the general, blended BGRA
+				// pipeline. Compiling it can take seconds on a cold cache.
+				// A failure is retried and reported by the renderer.
+				if _, err := d.generalPipe(formatB8G8R8A8Unorm, blendOver); err != nil {
+					fmt.Fprintf(os.Stderr, "vulkan: preparing the window pipeline: %v\n", err)
+				}
+				effects.Wait()
 			}
-			// The first frame always needs the general, blended BGRA
-			// pipeline. Compiling it can take seconds on a cold cache.
-			// A failure is retried and reported by the renderer.
-			if _, err := d.generalPipe(formatB8G8R8A8Unorm, blendOver); err != nil {
-				fmt.Fprintf(os.Stderr, "vulkan: preparing the window pipeline: %v\n", err)
-			}
-			effects.Wait()
 			d.keep()
 		}
 		prepared.Lock()
