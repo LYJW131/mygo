@@ -66,6 +66,11 @@ type layer struct {
 	// gets it back as the layer closes with the focus in it.
 	ret    nodeID
 	retGen uint32
+	// trigger, when set (as SelectBase's trigger), is preferred as the
+	// focus return target unless focus was already inside trigger when the
+	// layer opened.
+	trigger    nodeID
+	triggerGen uint32
 	// from is the element the layer was opened from, whose theme it
 	// takes (Themed) when it has no anchor; byFrom says the layer goes
 	// with it, as a context menu does as its page goes.
@@ -187,6 +192,12 @@ func (c *Context) pushLayer(l *layer, fn func(root Element)) {
 	l.open, l.gone, l.mirrored = true, false, [2]bool{}
 	l.root = e.alloc(kindBox)
 	l.ret, l.retGen = e.focused, e.n(e.focused).gen
+	if e.alive(l.trigger, l.triggerGen) &&
+		(e.focused == 0 || !e.within(e.focused, l.trigger)) &&
+		e.n(l.trigger).flags&(flagFocusable|flagTextInput) != 0 &&
+		e.shown(l.trigger) && !e.disabledIn(l.trigger, 0) && !e.inert(l.trigger) {
+		l.ret, l.retGen = l.trigger, l.triggerGen
+	}
 	if l.anchor != 0 {
 		l.anchorGen = e.n(l.anchor).gen
 	}

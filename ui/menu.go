@@ -614,7 +614,12 @@ func (el Element) menuTriggerWith(build func(m *Menu), drawn, button bool, open 
 	// press toggle it. A finger taps it instead, as Android's views click
 	// as it lifts within the slop: one that goes on to swipe pans what
 	// scrolls around it and opens nothing.
-	el.OnClick(func() { t.toggle(true) })
+	el.OnClick(func() {
+		if !t.open.Peek() && (e.focused == 0 || !e.within(e.focused, id)) {
+			e.setFocus(id, !e.byFinger)
+		}
+		t.toggle(true)
+	})
 	x := e.x(id)
 	prev := x.onPointer
 	x.fingerPans = prev == nil || x.fingerPans

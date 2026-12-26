@@ -110,7 +110,12 @@ func (p *popupBase) triggeredBy(el Element) {
 	e, id := p.e, el.id
 	p.trigger, p.l.anchor = id, id
 	expands(el, p.open.Get)
-	el.OnClick(func() { p.toggle(1) })
+	el.OnClick(func() {
+		if !p.open.Peek() && (e.focused == 0 || !e.within(e.focused, id)) {
+			e.setFocus(id, !e.byFinger)
+		}
+		p.toggle(1)
+	})
 	x := e.x(id)
 	x.onPointer, x.fingerPans = beforePointer(func(ev PointerEvent) {
 		if ev.Kind != PointerPress || ev.Button != 0 || e.pressed != id || e.byFinger {
@@ -1050,6 +1055,7 @@ func selectBase[T comparable](c *Context, selected *Signal[T], open *Signal[bool
 	p.tabMoves = true
 	trigger := buttonBase(c).Role(RolePopUpButton)
 	p.triggeredBy(trigger)
+	p.l.trigger, p.l.triggerGen = trigger.id, c.e.n(trigger.id).gen
 	p.l.place = Placement{Offset: 4}
 	s := &SelectParts[T]{Trigger: trigger, p: p, selected: selected, items: map[nodeID]T{}, hi: NewSignal[nodeID](0).OwnedWrite()}
 	s.isHi = NewSelector[nodeID](s.hi)
