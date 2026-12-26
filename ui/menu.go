@@ -1858,6 +1858,8 @@ func keyName(k Key) string {
 		return "Space"
 	case KeyDelete:
 		return "Delete"
+	case KeyInsert:
+		return "Insert"
 	case KeyHome:
 		return "Home"
 	case KeyEnd:
@@ -1884,6 +1886,18 @@ func keyName(k Key) string {
 		return "."
 	case KeySlash:
 		return "/"
+	case KeySemicolon:
+		return ";"
+	case KeyQuote:
+		return "'"
+	case KeyBracketLeft:
+		return "["
+	case KeyBracketRight:
+		return "]"
+	case KeyBackslash:
+		return `\`
+	case KeyBackquote:
+		return "`"
 	}
 	return ""
 }

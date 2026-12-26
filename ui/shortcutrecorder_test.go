@@ -366,3 +366,45 @@ func TestKeyShortcutText(t *testing.T) {
 		}
 	}
 }
+
+// TestKeyShortcutPunctuationAndInsert checks that the punctuation keys and
+// Insert are written as accelerators, read back, and recorded.
+func TestKeyShortcutPunctuationAndInsert(t *testing.T) {
+	value := NewSignal(KeyShortcut{})
+	tt, _ := recorderTester(value, nil)
+	for _, tc := range []struct {
+		key  Key
+		name string
+	}{
+		{KeySemicolon, ";"},
+		{KeyQuote, "'"},
+		{KeyBracketLeft, "["},
+		{KeyBracketRight, "]"},
+		{KeyBackslash, `\`},
+		{KeyBackquote, "`"},
+		{KeyInsert, "Insert"},
+	} {
+		want := KeyShortcut{Mods: Ctrl | Alt, Key: tc.key}
+		wantAcc := "Ctrl+Alt+" + tc.name
+		if got := want.Accelerator(); got != wantAcc {
+			t.Errorf("%s writes %q, want %q", tc.name, got, wantAcc)
+		}
+		if got, err := ParseKeyShortcut(wantAcc); err != nil || got != want {
+			t.Errorf("%s reads %v, %v; want %v", wantAcc, got, err, want)
+		}
+		if !want.recordable() {
+			t.Errorf("%s is not recordable", wantAcc)
+		}
+		if err := tt.Click("Show launcher"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(Ctrl|Alt, tc.key)
+		if got := value.Peek(); got != want {
+			t.Errorf("pressing %s recorded %v, want %v", wantAcc, got, want)
+		}
+		tt.Frame()
+		if tt.CapturingKeys() || !tt.HasText(want.String()) {
+			t.Errorf("after recording %s: capturing %v, shows %q", wantAcc, tt.CapturingKeys(), tt.Texts())
+		}
+	}
+}
