@@ -1294,6 +1294,7 @@ func (e *engine) close() {
 		t.unbind()
 	}
 	e.tracks = nil
+	e.scrollLayouts = nil
 	// What the app may still hold of the window, its Context, an
 	// element, a ScrollState or a FrameLoop, holds no more than the
 	// engine itself (#3374): the style table of a window open long grows

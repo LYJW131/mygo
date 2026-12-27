@@ -480,6 +480,8 @@ type engine struct {
 	// (scrollstate.go): nil until TrackScroll, so that apps without it
 	// link none of it.
 	tracks scrollSyncer
+	// ScrollLayout updates paint-only bindings once layout has settled.
+	scrollLayouts interface{ syncScrollLayout(*engine) }
 	// rules draws Element.Dividers and Element.Debug (rules.go), nil
 	// until either.
 	rules ruleDrawer
@@ -1225,6 +1227,9 @@ func (e *engine) frame(now time.Time) {
 			return
 		}
 		e.layout()
+	}
+	if e.scrollLayouts != nil {
+		e.scrollLayouts.syncScrollLayout(e)
 	}
 	e.paint()
 	if e.closing {
