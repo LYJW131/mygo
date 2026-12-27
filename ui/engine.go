@@ -370,6 +370,13 @@ type engine struct {
 	// wheel is the scroll event being handled, as the platform told it,
 	// for OnScroll.
 	wheel ScrollEvent
+	// scrollAxis locks a touchpad scroll gesture to horizontal or vertical
+	// so 1-axis scroll containers ignore cross-axis jitter.
+	scrollAxisAt time.Time
+	scrollAxisPt Point
+	scrollAccX   float32
+	scrollAccY   float32
+	scrollAxis   uint8
 	// keyUps are the OnKeyUp handlers, by element, and onChange the
 	// OnChange ones.
 	keyUps    map[nodeID]func(KeyEvent) bool
@@ -681,7 +688,7 @@ type engine struct {
 		locale  string
 		version uint64
 	}
-	asked                               bool
+	asked bool
 	// inner is innerText's memory.
 	inner innerTexts
 	// held says that a frame left work for the next while nothing of

@@ -306,14 +306,27 @@ func TestPointerScrollSwipe(t *testing.T) {
 				Box().Style(style.Height(500), style.NoShrink(true))
 			})
 		}, 200, 200)
+		// A horizontal-dominant swipe over a vertical-only list neither claims
+		// sideways consumption nor causes unwanted vertical drift.
 		if swipe(tt, -40, 10) {
+			t.Error("a sideways swipe over a vertical list reported taken sideways")
+		}
+		tt.Frame()
+		if s.Y() != 0 {
+			t.Errorf("a sideways swipe drifted the vertical list to %v, want 0", s.Y())
+		}
+		// A vertical-dominant scroll with slight sideways jitter scrolls the
+		// list down, still reports not taken sideways for Swipe, and reports
+		// taken for a normal scroll.
+		tt.Advance(200 * time.Millisecond)
+		if swipe(tt, -10, 40) {
 			t.Error("a swipe that scrolled a list down reported taken sideways")
 		}
 		tt.Frame()
-		if s.Y() != 10 {
-			t.Errorf("the list scrolled to %v, want 10", s.Y())
+		if s.Y() != 40 {
+			t.Errorf("the list scrolled to %v, want 40", s.Y())
 		}
-		if !tt.e.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 50, Y: 50, DX: -40, DY: 10, Precise: true}) {
+		if !tt.e.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 50, Y: 50, DX: -10, DY: 40, Precise: true}) {
 			t.Error("a scroll that moved the list reported not taken")
 		}
 	})

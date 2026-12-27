@@ -5,6 +5,7 @@ import (
 	"math"
 	"runtime"
 	"slices"
+	"time"
 
 	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/reactive"
@@ -1831,39 +1832,47 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 			}
 		}
 	}
+	axis := e.scrollGestureAxis(p, dx, dy, precise)
 	for id := hit; id != 0; id = e.n(id).parent {
 		if x := e.ext[id]; x != nil && x.scroll.onScroll != nil && x.scroll.virt != nil {
-			// A list, which scrolls its rows itself.
-			if x.scroll.snap != nil && !precise && e.snap.notch(id, 0, hdy) {
-				// One that snaps, to the next place it rests at.
-				e.tipsScrolled(id)
-				return true, false
+			virtX := false
+			if sb, ok := x.scroll.virt.(sideBar); ok {
+				_, cw, vw := sb.barX()
+				virtX = cw > vw
 			}
-			if w, ok := x.scroll.virt.(wheeler); ok && !x.scroll.appScroll && !precise && !e.reduceMotion {
-				// A wheel's notches glide, as in a scroll container; a
-				// touchpad's small moves already follow the fingers.
-				if gx, gy := w.notch(hdx, hdy); gx != 0 || gy != 0 {
+			if x.scroll.appScroll || virtX || axis != scrollAxisX {
+				// A list, which scrolls its rows itself.
+				if x.scroll.snap != nil && !precise && e.snap.notch(id, 0, hdy) {
+					// One that snaps, to the next place it rests at.
 					e.tipsScrolled(id)
-					e.wheelScroll(id, gx, gy)
-					return true, gx != 0
+					return true, false
 				}
-				if tx, ty := e.wheelTurning(id, dx, dy); tx != 0 || ty != 0 {
-					e.tipsScrolled(id)
-					e.wheelScroll(id, tx, ty)
-					return true, tx != 0
-				}
-			} else {
-				off, _, _ := x.scroll.virt.bar()
-				took := false
-				fn := x.scroll.onScroll
-				e.handle(func() { took = fn(hdx, hdy) })
-				if took {
-					e.tipsScrolled(id)
-					if x.scroll.snap != nil && precise {
-						e.snap.scrolled(id)
+				if w, ok := x.scroll.virt.(wheeler); ok && !x.scroll.appScroll && !precise && !e.reduceMotion {
+					// A wheel's notches glide, as in a scroll container; a
+					// touchpad's small moves already follow the fingers.
+					if gx, gy := w.notch(hdx, hdy); gx != 0 || gy != 0 {
+						e.tipsScrolled(id)
+						e.wheelScroll(id, gx, gy)
+						return true, gx != 0
 					}
-					now, _, _ := x.scroll.virt.bar()
-					return true, now == off
+					if tx, ty := e.wheelTurning(id, dx, dy); tx != 0 || ty != 0 {
+						e.tipsScrolled(id)
+						e.wheelScroll(id, tx, ty)
+						return true, tx != 0
+					}
+				} else {
+					off, _, _ := x.scroll.virt.bar()
+					took := false
+					fn := x.scroll.onScroll
+					e.handle(func() { took = fn(hdx, hdy) })
+					if took {
+						e.tipsScrolled(id)
+						if x.scroll.snap != nil && precise {
+							e.snap.scrolled(id)
+						}
+						now, _, _ := x.scroll.virt.bar()
+						return true, now == off
+					}
 				}
 			}
 		}
@@ -1871,6 +1880,11 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 		sx, sy := st.scrolls()
 		if !sx && !sy {
 			continue
+		}
+		if sx != sy {
+			if sx && axis == scrollAxisY || sy && axis == scrollAxisX {
+				continue
+			}
 		}
 		x := e.x(id)
 		n := e.n(id)
@@ -1908,6 +1922,73 @@ func (e *engine) scroll(p Point, dx, dy float32, precise bool) (took, sideways b
 		}
 	}
 	return false, false
+}
+
+const (
+	scrollAxisNone uint8 = iota
+	scrollAxisX
+	scrollAxisY
+)
+
+const (
+	scrollAxisTimeout = 150 * time.Millisecond
+	scrollAxisSlop    = 24
+	scrollAxisLockMin = 3
+)
+
+// scrollGestureAxis classifies and locks a touchpad scroll gesture to the
+// horizontal or vertical axis so 1-axis scroll containers ignore cross-axis
+// jitter without interfering with 2-axis scrolling or discrete mouse wheels.
+func (e *engine) scrollGestureAxis(p Point, dx, dy float32, precise bool) uint8 {
+	if (!precise || e.mods&Shift != 0) && (dx == 0 || dy == 0) {
+		e.scrollAxis = scrollAxisNone
+		e.scrollAccX = 0
+		e.scrollAccY = 0
+		e.scrollAxisAt = time.Time{}
+		switch {
+		case dx != 0:
+			return scrollAxisX
+		case dy != 0:
+			return scrollAxisY
+		default:
+			return scrollAxisNone
+		}
+	}
+	now := e.clock()
+	switch e.wheel.Phase {
+	case ScrollBegan, ScrollCanceled:
+		e.scrollAxis = scrollAxisNone
+		e.scrollAccX = 0
+		e.scrollAccY = 0
+	case ScrollNoPhase:
+		if !e.wheel.Momentum && (e.scrollAxisAt.IsZero() ||
+			now.Sub(e.scrollAxisAt) > scrollAxisTimeout ||
+			now.Before(e.scrollAxisAt) ||
+			abs32(p.X-e.scrollAxisPt.X) > scrollAxisSlop ||
+			abs32(p.Y-e.scrollAxisPt.Y) > scrollAxisSlop) {
+			e.scrollAxis = scrollAxisNone
+			e.scrollAccX = 0
+			e.scrollAccY = 0
+		}
+	}
+	e.scrollAxisAt = now
+	e.scrollAxisPt = p
+	if dx == 0 && dy == 0 {
+		return e.scrollAxis
+	}
+	if e.scrollAxis == scrollAxisNone {
+		e.scrollAccX += abs32(dx)
+		e.scrollAccY += abs32(dy)
+		inst := scrollAxisY
+		if e.scrollAccX > e.scrollAccY {
+			inst = scrollAxisX
+		}
+		if !precise || max(e.scrollAccX, e.scrollAccY) >= scrollAxisLockMin {
+			e.scrollAxis = inst
+		}
+		return inst
+	}
+	return e.scrollAxis
 }
 
 // tipsScrolled tells the tooltips that the wheel or a touchpad scrolls
