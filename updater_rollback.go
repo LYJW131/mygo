@@ -333,11 +333,10 @@ func rolledBackOnce() string {
 	return v
 }
 
-// skipsUpdate reports whether Check skips version: it is not newer than a
-// version that was put back.
-func skipsUpdate(version string) bool {
+// Custom revision ordering cannot infer ancestry from a version number.
+func skipsUpdate(version string, orderByVersion bool) bool {
 	v, _ := readRolledBack()
-	return v != "" && update.Compare(version, v) <= 0
+	return v != "" && (version == v || orderByVersion && update.Compare(version, v) <= 0)
 }
 
 // restorePrevious puts the version kept in prev back at target: on macOS
@@ -457,6 +456,7 @@ func judgeUpdatedStart() {
 	if checkUpdatedStart(target, App.Version()) {
 		os.Exit(0)
 	}
+	go cleanPreparedUpdates(target)
 	firstStart.Lock()
 	first := firstStart.target != ""
 	firstStart.Unlock()

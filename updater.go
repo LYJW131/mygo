@@ -154,15 +154,27 @@ func (u *UpdaterModule) Enabled() bool {
 // newer than the running one and returns it, or nil when the app is up to
 // date.
 func (u *UpdaterModule) Check(ctx context.Context) (*Update, error) {
-	if !u.Enabled() {
-		return nil, ErrUpdatesDisabled
-	}
 	var src UpdateSource = feedSource(packageUpdateFeed)
 	if s := updateSource.Load(); s != nil {
 		src = *s
 	}
-	up, err := checkUpdate(ctx, src, packageUpdateKey, App.Version(), prereleases.Load())
-	if up != nil && skipsUpdate(up.Version) {
+	return u.CheckSource(ctx, src, prereleases.Load(), nil)
+}
+
+// CheckSource checks src without changing the application's update source.
+// With nil accept, it applies Check's version ordering. An app that orders
+// builds by revision instead can supply accept to decide which versions
+// qualify, including lower semantic versions. With custom ordering only
+// the rolled-back build itself is excluded. All signature checks still apply.
+func (u *UpdaterModule) CheckSource(ctx context.Context, src UpdateSource, pre bool, accept func(version string) (bool, error)) (*Update, error) {
+	if !u.Enabled() {
+		return nil, ErrUpdatesDisabled
+	}
+	if src == nil {
+		return nil, errors.New("mygo: missing update source")
+	}
+	up, err := checkUpdateIf(ctx, src, packageUpdateKey, App.Version(), pre, accept)
+	if up != nil && skipsUpdate(up.Version, accept == nil) {
 		return nil, nil // it was put back after its first start failed
 	}
 	if up != nil && appImage() != "" {
@@ -230,6 +242,10 @@ func (f feedSource) Open(ctx context.Context, url string) (io.ReadCloser, error)
 }
 
 func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre bool) (*Update, error) {
+	return checkUpdateIf(ctx, src, key, current, pre, nil)
+}
+
+func checkUpdateIf(ctx context.Context, src UpdateSource, key, current string, pre bool, accept func(string) (bool, error)) (*Update, error) {
 	body, err := src.Manifest(ctx, pre)
 	if err != nil {
 		return nil, fmt.Errorf("mygo: checking for updates: %w", err)
@@ -242,7 +258,11 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
 	if m.Version == "" || m.URL == "" {
 		return nil, errors.New("mygo: checking for updates: incomplete manifest")
 	}
-	if CompareUpdateVersions(m.Version, current) <= 0 {
+	if accept != nil {
+		if ok, err := accept(m.Version); err != nil || !ok {
+			return nil, err
+		}
+	} else if CompareUpdateVersions(m.Version, current) <= 0 {
 		// Nothing newer, as the feed still has the release of an earlier
 		// MyGo, signed without signature2, which offers nothing to check.
 		return nil, nil
@@ -275,37 +295,53 @@ func checkUpdate(ctx context.Context, src UpdateSource, key, current string, pre
 // An app running as an AppImage replaces the AppImage file, at the same
 // path, with the new version's (linux.formats).
 func (up *Update) Install(ctx context.Context, progress func(downloaded, total int64)) error {
-	target, err := installTarget()
+	p, err := up.Prepare(ctx, progress)
 	if err != nil {
 		return err
+	}
+	return p.commitUnlessCanceled(ctx)
+}
+
+// Prepare downloads, verifies and unpacks the update without replacing
+// the application. The caller must Commit or Discard the result. Canceling
+// ctx after Prepare returns does not discard it.
+func (up *Update) Prepare(ctx context.Context, progress func(downloaded, total int64)) (*PreparedUpdate, error) {
+	target, err := installTarget()
+	if err != nil {
+		return nil, err
 	}
 	get := httpGet
 	if up.source != nil {
 		get = up.source.Open
 	}
 	if appImage() != "" {
-		if err := installAppImage(ctx, get, up.manifest, up.key, up.current, target, progress); err != nil {
-			return fmt.Errorf("mygo: installing the update: %w", err)
+		return prepareAppImage(ctx, get, up.manifest, up.key, up.current, target, progress)
+	}
+	p, err := prepareUpdate(ctx, get, up.manifest, up.key, up.current, target, progress)
+	if err != nil {
+		return nil, fmt.Errorf("mygo: preparing the update: %w", err)
+	}
+	commit := p.commit
+	p.commit = func() error {
+		if err := commit(); err != nil {
+			return err
+		}
+		switch runtime.GOOS {
+		case "linux":
+			// install.sh registered the desktop entry of the version it installed.
+			if err := update.RefreshDesktopEntry(target, filepath.Base(startExe)); err != nil {
+				log.Printf("mygo: registering the desktop entry of the update: %v", err)
+			}
+		case "windows":
+			// The installer registered the version it installed in Settings > Apps.
+			info, _ := packageInfo()
+			if err := update.RefreshUninstallEntry(target, info.Identifier, up.Version); err != nil {
+				log.Printf("mygo: registering the version of the update in Settings > Apps: %v", err)
+			}
 		}
 		return nil
 	}
-	if err := installUpdate(ctx, get, up.manifest, up.key, up.current, target, progress); err != nil {
-		return fmt.Errorf("mygo: installing the update: %w", err)
-	}
-	switch runtime.GOOS {
-	case "linux":
-		// install.sh registered the desktop entry of the version it installed.
-		if err := update.RefreshDesktopEntry(target, filepath.Base(startExe)); err != nil {
-			log.Printf("mygo: registering the desktop entry of the update: %v", err)
-		}
-	case "windows":
-		// The installer registered the version it installed in Settings > Apps.
-		info, _ := packageInfo()
-		if err := update.RefreshUninstallEntry(target, info.Identifier, up.Version); err != nil {
-			log.Printf("mygo: registering the version of the update in Settings > Apps: %v", err)
-		}
-	}
-	return nil
+	return p, nil
 }
 
 // installTarget returns what an update replaces: the app bundle on macOS,
@@ -370,99 +406,112 @@ func checkAppImage(path string) error {
 	return nil
 }
 
-// installAppImage downloads the AppImage of m next to target, the
-// AppImage the app runs from, checks its size and signatures, keeps the
-// previous AppImage for rollback and renames the new one onto target,
+// prepareAppImage downloads the AppImage of m next to target, the
+// AppImage the app runs from, and checks its size and signatures.
+// Commit keeps the previous AppImage and renames the new one onto target,
 // which keeps its path for the shortcuts and menus that name it. The
 // running app goes on reading the file it started from, which the runtime
 // mounted, until it exits.
-func installAppImage(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) error {
+func prepareAppImage(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) (*PreparedUpdate, error) {
 	img := m.AppImage
 	if img == nil {
-		return errors.New("the update has no AppImage")
+		return nil, errors.New("the update has no AppImage")
 	}
 	if img.Size <= 0 || img.Size > update.MaxArchiveSize {
-		return fmt.Errorf("invalid size %d", img.Size)
+		return nil, fmt.Errorf("invalid size %d", img.Size)
 	}
 	pub, err := update.ParsePublicKey(key)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	work, err := os.MkdirTemp(filepath.Dir(target), workPattern(target))
+	work, err := os.MkdirTemp(filepath.Dir(target), preparedPattern(target))
 	if err != nil {
-		return fmt.Errorf("cannot write next to the app: %w", err)
+		return nil, fmt.Errorf("cannot write next to the app: %w", err)
 	}
-	defer os.RemoveAll(work)
+	prepared := false
+	defer func() {
+		if !prepared {
+			os.RemoveAll(work)
+		}
+	}()
 	path := filepath.Join(work, filepath.Base(target))
 	file := update.File{App: packageIdentifier, Kind: "appimage", Target: updateTarget(), Version: m.Version}
 	if err := download(ctx, get, img.URL, img.Size, file, img.Signature2, img.Signatures, pub, path, progress); err != nil {
-		return err
+		return nil, err
 	}
 	if err := checkAppImage(path); err != nil {
-		return err
+		return nil, err
 	}
 	mode := fs.FileMode(0o755)
 	if info, err := os.Stat(target); err == nil {
 		mode = info.Mode().Perm() | 0o111
 	}
 	if err := os.Chmod(path, mode); err != nil {
-		return err
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	prev := previousDir(target)
-	if err := os.RemoveAll(prev); err != nil {
-		return err
-	}
-	kept := keepPreviousAppImage(prev, target)
-	if err := os.Rename(path, target); err != nil {
-		if kept {
-			_ = os.RemoveAll(prev)
-		}
-		return err
-	}
-	if kept {
-		markPrevious(prev, m.Version, current)
-	}
-	return nil
-}
-
-// installUpdate installs the version of m in place of target, the app of
-// version current: from its delta for current when there is one, else, or
-// when the delta fails, from its archive, both downloaded with get.
-func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) error {
-	pub, err := update.ParsePublicKey(key)
-	if err != nil {
-		return err
-	}
-	// Next to the app, so that it can be renamed into place.
-	work, err := os.MkdirTemp(filepath.Dir(target), workPattern(target))
-	if err != nil {
-		return fmt.Errorf("cannot write next to the app: %w", err)
-	}
-	staged := false
-	defer func() {
-		if !staged {
-			os.RemoveAll(work)
-		}
-	}()
-	unpacked := filepath.Join(work, "app")
-	swap := func(dir, target string) error {
+	p := &PreparedUpdate{work: work, commit: func() error {
 		prev := previousDir(target)
 		if err := os.RemoveAll(prev); err != nil {
 			return err
 		}
-		if err := swapFiles(dir, target, prev); err != nil {
+		kept := keepPreviousAppImage(prev, target)
+		if err := os.Rename(path, target); err != nil {
+			if kept {
+				_ = os.RemoveAll(prev)
+			}
+			return err
+		}
+		if kept {
+			markPrevious(prev, m.Version, current)
+		}
+		return nil
+	}}
+	result, err := p.hold()
+	prepared = err == nil
+	return result, err
+}
+
+// prepareUpdate prepares the version of m in place of target, the app of
+// version current: from its delta for current when there is one, else, or
+// when the delta fails, from its archive, both downloaded with get.
+func prepareUpdate(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) (*PreparedUpdate, error) {
+	pub, err := update.ParsePublicKey(key)
+	if err != nil {
+		return nil, err
+	}
+	// Next to the app, so that it can be renamed into place.
+	work, err := os.MkdirTemp(filepath.Dir(target), preparedPattern(target))
+	if err != nil {
+		return nil, fmt.Errorf("cannot write next to the app: %w", err)
+	}
+	prepared := false
+	defer func() {
+		if !prepared {
+			os.RemoveAll(work)
+		}
+	}()
+	unpacked := filepath.Join(work, "app")
+	p := &PreparedUpdate{work: work}
+	p.commit = func() error {
+		prev := previousDir(target)
+		if err := os.RemoveAll(prev); err != nil {
+			return err
+		}
+		if err := swapFiles(unpacked, target, prev); err != nil {
 			return err
 		}
 		markPrevious(prev, m.Version, current)
 		return nil
 	}
 	if runtime.GOOS == "darwin" {
-		swap = func(dir, target string) error {
-			err := stageBundle(work, dir, target, m.Version)
-			staged = err == nil
+		p.commit = func() error {
+			err := stageBundle(work, unpacked, target, m.Version)
+			if err == nil {
+				p.work = "" // The helper owns the directory now.
+			}
 			return err
 		}
 	}
@@ -471,40 +520,44 @@ func installUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 		err := applyDelta(ctx, get, *d, pub, m.Version, target, work, unpacked, progress)
 		if err == nil {
 			if err := ctx.Err(); err != nil {
-				return err
+				return nil, err
 			}
-			return swap(unpacked, target)
+			result, err := p.hold()
+			prepared = err == nil
+			return result, err
 		}
 		if ctx.Err() != nil {
-			return err
+			return nil, err
 		}
 		log.Printf("mygo: downloading the whole update, as its delta update failed: %v", err)
 		if err := os.RemoveAll(unpacked); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	if m.Size <= 0 || m.Size > update.MaxArchiveSize {
-		return fmt.Errorf("invalid size %d", m.Size)
+		return nil, fmt.Errorf("invalid size %d", m.Size)
 	}
 	archive := filepath.Join(work, "update.tar.gz")
 	file := update.File{App: packageIdentifier, Kind: "archive", Target: updateTarget(), Version: m.Version}
 	if err := download(ctx, get, m.URL, m.Size, file, m.Signature2, m.Signatures, pub, archive, progress); err != nil {
-		return err
+		return nil, err
 	}
 	f, err := os.Open(archive)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	err = update.ExtractArchive(f, unpacked)
 	f.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	return swap(unpacked, target)
+	result, err := p.hold()
+	prepared = err == nil
+	return result, err
 }
 
 // workPattern returns the pattern of the directory an update of the app

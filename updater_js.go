@@ -64,6 +64,15 @@ func (up *Update) Install(ctx context.Context, progress func(downloaded, total i
 	return ErrUpdatesDisabled
 }
 
+// PreparedUpdate is unavailable in browsers.
+type PreparedUpdate struct{}
+
+// Commit returns ErrUpdatesDisabled.
+func (*PreparedUpdate) Commit() error { return ErrUpdatesDisabled }
+
+// Discard does nothing.
+func (*PreparedUpdate) Discard() error { return nil }
+
 func relaunchNow() {}
 
 func cleanUpdateLeftovers() {}
@@ -73,3 +82,13 @@ func (u *UpdaterModule) RolledBack() string { return "" }
 
 // ConfirmStart does nothing: the browser does not update apps.
 func (u *UpdaterModule) ConfirmStart() {}
+
+// CheckSource returns ErrUpdatesDisabled.
+func (u *UpdaterModule) CheckSource(context.Context, UpdateSource, bool, func(string) (bool, error)) (*Update, error) {
+	return nil, ErrUpdatesDisabled
+}
+
+// Prepare returns ErrUpdatesDisabled.
+func (up *Update) Prepare(context.Context, func(int64, int64)) (*PreparedUpdate, error) {
+	return nil, ErrUpdatesDisabled
+}

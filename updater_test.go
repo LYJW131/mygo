@@ -375,8 +375,11 @@ func TestUpdaterRollback(t *testing.T) {
 	}
 	// 1.2.0 is offered no more, only a newer version, and the app is told
 	// once.
-	if !skipsUpdate("1.2.0") || !skipsUpdate("1.1.9") || skipsUpdate("1.2.1") {
+	if !skipsUpdate("1.2.0", true) || !skipsUpdate("1.1.9", true) || skipsUpdate("1.2.1", true) {
 		t.Error("Check skips other versions than those up to the one put back")
+	}
+	if !skipsUpdate("1.2.0", false) || skipsUpdate("1.1.9", false) {
+		t.Error("custom revision ordering must exclude only the failed build")
 	}
 	if v := Updater.RolledBack(); v != "1.2.0" {
 		t.Errorf("RolledBack = %q", v)
@@ -384,7 +387,7 @@ func TestUpdaterRollback(t *testing.T) {
 	if v := Updater.RolledBack(); v != "" {
 		t.Errorf("RolledBack told again: %q", v)
 	}
-	if !skipsUpdate("1.2.0") {
+	if !skipsUpdate("1.2.0", true) {
 		t.Error("telling the app forgot the version")
 	}
 	if b, _ := os.ReadFile(main); string(b) != "v1" {
