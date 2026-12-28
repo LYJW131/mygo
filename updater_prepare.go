@@ -5,6 +5,7 @@ package mygo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -29,17 +30,15 @@ func (p *PreparedUpdate) Commit() error {
 	if p.commit == nil {
 		return errors.New("mygo: update is no longer pending")
 	}
-	// Stop treating this as disposable work before the helper can take
-	// ownership of it on macOS.
-	if err := os.Remove(filepath.Join(p.work, preparedLock)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		// Windows cannot remove the marker while its lock is open.
-		p.lock.Close()
-		if err := os.Remove(filepath.Join(p.work, preparedLock)); err != nil {
-			p.commit = nil
-			return errors.Join(err, os.RemoveAll(p.work))
-		}
-	} else {
-		p.lock.Close()
+	// Claim the marker before handing the directory to the macOS helper.
+	// Windows requires closing the lock before removing the marker.
+	if err := p.lock.Close(); err != nil {
+		p.commit = nil
+		return errors.Join(err, os.RemoveAll(p.work))
+	}
+	if err := os.Remove(filepath.Join(p.work, preparedLock)); err != nil {
+		p.commit = nil
+		return errors.Join(err, os.RemoveAll(p.work))
 	}
 	err := p.commit()
 	p.commit = nil
@@ -75,18 +74,21 @@ func (p *PreparedUpdate) Discard() error {
 
 const preparedLock = ".mygo-prepared.lock"
 
-// Prepared files can live until quit. Hold a lock for their lifetime so a
-// second launch can distinguish abandoned preparations from live ones.
-func (p *PreparedUpdate) hold() (*PreparedUpdate, error) {
-	f, err := openSingleInstanceLock(filepath.Join(p.work, preparedLock))
+// Lock the directory before downloading: quit may interrupt preparation
+// before its deferred cleanup runs. Keep it next to the app for renames.
+func newPreparation(target string) (*PreparedUpdate, error) {
+	work, err := os.MkdirTemp(filepath.Dir(target), preparedPattern(target))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("cannot write next to the app: %w", err)
 	}
-	if f == nil {
-		return nil, errors.New("mygo: update directory already in use")
+	f, err := openSingleInstanceLock(filepath.Join(work, preparedLock))
+	if err != nil || f == nil {
+		if err == nil {
+			err = errors.New("mygo: update directory already in use")
+		}
+		return nil, errors.Join(err, os.RemoveAll(work))
 	}
-	p.lock = f
-	return p, nil
+	return &PreparedUpdate{work: work, lock: f}, nil
 }
 
 // Use a separate prefix for AppImages. Older builds remove all update
@@ -113,7 +115,7 @@ func cleanPreparedUpdates(target string) {
 		}
 		err = lockFile(f)
 		f.Close()
-		if err == nil {
+		if err == nil && os.Remove(marker) == nil {
 			if err := os.RemoveAll(work); err != nil {
 				log.Printf("mygo: removing abandoned update files: %v", err)
 			}

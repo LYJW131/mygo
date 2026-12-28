@@ -412,7 +412,7 @@ func checkAppImage(path string) error {
 // which keeps its path for the shortcuts and menus that name it. The
 // running app goes on reading the file it started from, which the runtime
 // mounted, until it exits.
-func prepareAppImage(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) (*PreparedUpdate, error) {
+func prepareAppImage(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) (result *PreparedUpdate, err error) {
 	img := m.AppImage
 	if img == nil {
 		return nil, errors.New("the update has no AppImage")
@@ -424,14 +424,14 @@ func prepareAppImage(ctx context.Context, get update.Getter, m update.Manifest, 
 	if err != nil {
 		return nil, err
 	}
-	work, err := os.MkdirTemp(filepath.Dir(target), preparedPattern(target))
+	p, err := newPreparation(target)
 	if err != nil {
-		return nil, fmt.Errorf("cannot write next to the app: %w", err)
+		return nil, err
 	}
-	prepared := false
+	work := p.work
 	defer func() {
-		if !prepared {
-			os.RemoveAll(work)
+		if result == nil {
+			err = errors.Join(err, p.lock.Close(), os.RemoveAll(work))
 		}
 	}()
 	path := filepath.Join(work, filepath.Base(target))
@@ -452,7 +452,7 @@ func prepareAppImage(ctx context.Context, get update.Getter, m update.Manifest, 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	p := &PreparedUpdate{work: work, commit: func() error {
+	p.commit = func() error {
 		prev := previousDir(target)
 		if err := os.RemoveAll(prev); err != nil {
 			return err
@@ -468,33 +468,29 @@ func prepareAppImage(ctx context.Context, get update.Getter, m update.Manifest, 
 			markPrevious(prev, m.Version, current)
 		}
 		return nil
-	}}
-	result, err := p.hold()
-	prepared = err == nil
-	return result, err
+	}
+	return p, nil
 }
 
 // prepareUpdate prepares the version of m in place of target, the app of
 // version current: from its delta for current when there is one, else, or
 // when the delta fails, from its archive, both downloaded with get.
-func prepareUpdate(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) (*PreparedUpdate, error) {
+func prepareUpdate(ctx context.Context, get update.Getter, m update.Manifest, key, current, target string, progress func(downloaded, total int64)) (result *PreparedUpdate, err error) {
 	pub, err := update.ParsePublicKey(key)
 	if err != nil {
 		return nil, err
 	}
-	// Next to the app, so that it can be renamed into place.
-	work, err := os.MkdirTemp(filepath.Dir(target), preparedPattern(target))
+	p, err := newPreparation(target)
 	if err != nil {
-		return nil, fmt.Errorf("cannot write next to the app: %w", err)
+		return nil, err
 	}
-	prepared := false
+	work := p.work
 	defer func() {
-		if !prepared {
-			os.RemoveAll(work)
+		if result == nil {
+			err = errors.Join(err, p.lock.Close(), os.RemoveAll(work))
 		}
 	}()
 	unpacked := filepath.Join(work, "app")
-	p := &PreparedUpdate{work: work}
 	p.commit = func() error {
 		prev := previousDir(target)
 		if err := os.RemoveAll(prev); err != nil {
@@ -522,9 +518,7 @@ func prepareUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-			result, err := p.hold()
-			prepared = err == nil
-			return result, err
+			return p, nil
 		}
 		if ctx.Err() != nil {
 			return nil, err
@@ -555,9 +549,7 @@ func prepareUpdate(ctx context.Context, get update.Getter, m update.Manifest, ke
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	result, err := p.hold()
-	prepared = err == nil
-	return result, err
+	return p, nil
 }
 
 // workPattern returns the pattern of the directory an update of the app
