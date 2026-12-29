@@ -372,7 +372,9 @@ func AlertDialog[T, M StringValue](open *Signal[bool], title T, message M, butto
 			return style.Of(style.MinWidth(min(280, room)), style.MaxWidth(min(420, room)))
 		}))
 		bindString(message, func(s string) {
-			c.e.x(panel.id).desc = s
+			if x := c.e.x(panel.id); s != "" || x.acc != &emptyAcc {
+				x.accOf().desc = s
+			}
 			c.e.mark(panel.id, dirtyAccess)
 		})
 		if def < 0 && len(buttons) > 0 {

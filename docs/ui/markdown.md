@@ -403,9 +403,11 @@ once when the block appears; read `b.Code()` and `b.Open()` inside bindings or
 ```go
 opts.Code = map[string]func(*markdown.CodeBlockView){
 	"mermaid": func(b *markdown.CodeBlockView) {
-		ui.Show(b.Open, func() {
-			markdown.DefaultCodeBlock(b) // still streaming
-		}, func() {
+		ui.Dynamic(func() {
+			if b.Open() {
+				markdown.DefaultCodeBlock(b) // still streaming
+				return
+			}
 			ui.Image(renderDiagram(b.Code()))
 		})
 	},
@@ -418,6 +420,10 @@ opts.CodeBlock = func(b *markdown.CodeBlockView) {
 	})
 }
 ```
+
+Called in the hook itself, or in a branch of `ui.Show`, `b.Code()` and
+`b.Open()` are read once, which development builds [report](views.md): a block
+that appears while it streams would stay as it was then.
 
 Code is indented with tabs of four columns, as in editors; a hook sets
 `b.TabSize` before it makes the block for other stops, as for a

@@ -9,7 +9,10 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/egoist/mygo/internal/gpu"
+	"github.com/egoist/mygo/internal/platform"
 	"github.com/egoist/mygo/internal/wait"
 )
 
@@ -37,7 +40,7 @@ func TestPrepareLock(t *testing.T) {
 
 	resetState := func() {
 		prepared.Lock()
-		prepared.busy, prepared.done, prepared.ready = false, false, nil
+		prepared.busy, prepared.done, prepared.err, prepared.ready = false, false, nil, nil
 		prepared.Unlock()
 		devices.Lock()
 		devices.current, devices.kept = nil, nil
@@ -126,7 +129,7 @@ func TestPrepareLock(t *testing.T) {
 			var makeCalls atomic.Int32
 			fakeDev := &device{}
 			prevMake := makeDevice
-			makeDevice = func(bool) (*device, error) {
+			makeDevice = func(bool, string, []platform.DMABUFFormat) (*device, error) {
 				makeCalls.Add(1)
 				close(inAcquire)
 				<-releaseAcquire
@@ -248,7 +251,7 @@ func TestPrepareLock(t *testing.T) {
 
 		var makeCalls atomic.Int32
 		prevMake := makeDevice
-		makeDevice = func(bool) (*device, error) {
+		makeDevice = func(bool, string, []platform.DMABUFFormat) (*device, error) {
 			makeCalls.Add(1)
 			return nil, errors.New("unexpected makeDevice call")
 		}
@@ -280,4 +283,271 @@ func TestPrepareLock(t *testing.T) {
 			t.Fatalf("prepared state mutated on existing-device fast path: busy=%v done=%v queued=%d", busy, done, queued)
 		}
 	})
+
+	t.Run("waits_for_pipeline_preparation", func(t *testing.T) {
+		resetState()
+		t.Cleanup(resetState)
+		t.Setenv("MYGO_GPU", "1")
+
+		fakeDev := &device{name: "Test GPU"}
+		prevMake := makeDevice
+		makeDevice = func(bool, string, []platform.DMABUFFormat) (*device, error) { return fakeDev, nil }
+		t.Cleanup(func() { makeDevice = prevMake })
+
+		inPipe, releasePipe := make(chan struct{}), make(chan struct{})
+		unblockPipe := sync.OnceFunc(func() { close(releasePipe) })
+		prevBuild := buildInitialPipeline
+		buildInitialPipeline = func(d *device) error {
+			close(inPipe)
+			<-releasePipe
+			return nil
+		}
+		t.Cleanup(func() {
+			unblockPipe()
+			buildInitialPipeline = prevBuild
+			wait.Until(t, "Prepare goroutine to finish", func() bool {
+				prepared.Lock()
+				defer prepared.Unlock()
+				return !prepared.busy
+			})
+		})
+
+		warned := make(chan string, 1)
+		prevWarnDelay, prevWarnFn := slowPipelineWarn, warnSlowPipeline
+		slowPipelineWarn = time.Nanosecond
+		warnSlowPipeline = func(name string, _ time.Duration) {
+			select {
+			case warned <- name:
+			default:
+			}
+		}
+		t.Cleanup(func() {
+			slowPipelineWarn, warnSlowPipeline = prevWarnDelay, prevWarnFn
+		})
+
+		if Prepare(&toolkit{}, nil) {
+			t.Fatal("initial Prepare returned true before pipeline was built")
+		}
+		wait.For(t, "Prepare goroutine to enter pipeline preparation", inPipe)
+
+		// Device creation finished, but pipeline creation is still running:
+		// Prepare must return false immediately so the first frame draws on CPU.
+		cbDone := make(chan struct{})
+		if Prepare(&toolkit{}, func() { close(cbDone) }) {
+			t.Fatal("Prepare returned true while initial pipeline was still compiling")
+		}
+		select {
+		case <-cbDone:
+			t.Fatal("ready callback ran before pipeline preparation finished")
+		default:
+		}
+		if gotName := wait.For(t, "slow pipeline warning", warned); gotName != fakeDev.name {
+			t.Fatalf("slow warning device = %q, want %q", gotName, fakeDev.name)
+		}
+
+		unblockPipe()
+		wait.For(t, "ready callback after pipeline preparation", cbDone)
+		if !Prepare(&toolkit{}, nil) {
+			t.Fatal("Prepare returned false after pipeline preparation finished")
+		}
+		devices.Lock()
+		cur, kept := devices.current, devices.kept
+		devices.Unlock()
+		if cur != fakeDev || kept != fakeDev || fakeDev.refs != 1 {
+			t.Fatalf("device state = (cur=%p kept=%p refs=%d), want fakeDev kept with refs=1", cur, kept, fakeDev.refs)
+		}
+	})
+
+	t.Run("pipeline_preparation_failure", func(t *testing.T) {
+		resetState()
+		t.Cleanup(resetState)
+		t.Setenv("MYGO_GPU", "1")
+
+		var makeCalls atomic.Int32
+		prevMake := makeDevice
+		makeDevice = func(bool, string, []platform.DMABUFFormat) (*device, error) {
+			makeCalls.Add(1)
+			return &device{name: "Broken GPU"}, nil
+		}
+		t.Cleanup(func() { makeDevice = prevMake })
+
+		wantErr := errors.New("vulkan: vkCreateGraphicsPipelines failed (device lost)")
+		prevPipe := preparePipelines
+		preparePipelines = func(*device) error { return wantErr }
+		t.Cleanup(func() { preparePipelines = prevPipe })
+
+		cbDone := make(chan struct{})
+		if Prepare(&toolkit{}, func() { close(cbDone) }) {
+			t.Fatal("initial Prepare returned true")
+		}
+		wait.For(t, "ready callback after pipeline failure", cbDone)
+
+		devices.Lock()
+		cur, kept := devices.current, devices.kept
+		devices.Unlock()
+		if cur != nil || kept != nil {
+			t.Fatalf("device state after pipeline failure: cur=%p kept=%p, want nil", cur, kept)
+		}
+		if _, err := New(&toolkit{}); !errors.Is(err, wantErr) {
+			t.Fatalf("New after pipeline failure = %v, want %v", err, wantErr)
+		}
+		if n := makeCalls.Load(); n != 1 {
+			t.Fatalf("makeDevice called %d times, want 1 (New must not retry on main thread)", n)
+		}
+	})
+}
+
+// TestFallbackKeyAndSpec verifies that untransformed, non-continuous BGRA8
+// batches use the smaller plainGeneral fallback pipeline (kTransformed=0,
+// kContinuous=0) rather than the full general uber-shader, and that warmSet
+// does not precompile unused continuous-corner pipelines.
+func TestFallbackKeyAndSpec(t *testing.T) {
+	fk := fallbackKey(formatB8G8R8A8Unorm, 1<<gpu.ClassPlain, false, blendOver)
+	if fk.classes != plainGeneral || fk.cont || fk.mode != blendOver {
+		t.Fatalf("plain BGRA8 fallbackKey = %+v, want plainGeneral cont=false blendOver", fk)
+	}
+	if got, want := specFor(fk), [8]uint32{0, 0, 1, 1, 1, 1, 1, 1}; got != want {
+		t.Fatalf("plainGeneral spec = %v, want %v", got, want)
+	}
+
+	fkCont := fallbackKey(formatB8G8R8A8Unorm, 1<<gpu.ClassFill, true, blendOver)
+	if fkCont.classes != plainGeneral || !fkCont.cont {
+		t.Fatalf("continuous BGRA8 fallbackKey = %+v, want plainGeneral cont=true", fkCont)
+	}
+	if got, want := specFor(fkCont), [8]uint32{0, 1, 1, 1, 1, 1, 1, 1}; got != want {
+		t.Fatalf("plainGeneral cont spec = %v, want %v", got, want)
+	}
+
+	fkGen := fallbackKey(formatB8G8R8A8Unorm, general, false, blendOver)
+	if fkGen.classes != general || !fkGen.cont {
+		t.Fatalf("transformed fallbackKey = %+v, want general cont=true", fkGen)
+	}
+	if got, want := specFor(fkGen), [8]uint32{1, 1, 1, 1, 1, 1, 1, 1}; got != want {
+		t.Fatalf("general spec = %v, want %v", got, want)
+	}
+
+	fkWide := fallbackKey(formatR16G16B16A16Float, 1<<gpu.ClassPlain, false, blendNone)
+	if fkWide.classes != general || !fkWide.cont || fkWide.mode != blendOver {
+		t.Fatalf("float16 fallbackKey = %+v, want general cont=true blendOver", fkWide)
+	}
+
+	for _, k := range warmSet(formatB8G8R8A8Unorm) {
+		if k.cont {
+			t.Errorf("warmSet precompiles continuous pipeline %+v", k)
+		}
+	}
+}
+
+// TestPrepareBuildsInitialPipeline checks against a real Vulkan device that
+// Prepare compiles the initial untransformed BGRA8 fallback pipeline off the
+// main thread without compiling the full transformed/continuous uber-shader.
+func TestPrepareBuildsInitialPipeline(t *testing.T) {
+	if os.Getenv("MYGO_TEST_PREPARE_PIPELINE") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestPrepareBuildsInitialPipeline$", "-test.v")
+		cmd.Env = append(os.Environ(), "MYGO_TEST_PREPARE_PIPELINE=1", "MYGO_VULKAN_CACHE=0")
+		out, err := cmd.CombinedOutput()
+		t.Logf("%s", out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if os.Getenv("MYGO_GPU") != "1" && !hasGPU() {
+		t.Skip("no GPU")
+	}
+	ready := make(chan struct{})
+	if Prepare(&toolkit{}, func() { close(ready) }) {
+		t.Fatal("the device was made before Prepare")
+	}
+	wait.For(t, "Prepare to finish device and initial pipeline", ready)
+	d, err := acquireDevice(false)
+	if err != nil {
+		t.Skip(err)
+	}
+	defer d.release()
+	want := fallbackKey(formatB8G8R8A8Unorm, plainGeneral, false, blendOver)
+	if !d.made(want) {
+		t.Fatalf("Prepare did not prebuild initial fallback pipeline %+v", want)
+	}
+	full := pipeKey{format: formatB8G8R8A8Unorm, classes: general, cont: true, mode: blendOver}
+	if d.made(full) {
+		t.Fatalf("Prepare unnecessarily built the full general uber-shader %+v", full)
+	}
+}
+
+// TestDropKept checks that DropKept gives back the device Prepare kept
+// for a renderer that none made, and would keep for one for as long as
+// the process runs (#4132): the next one, made as a window shown again
+// asks for it, makes a device again rather than tell of the one that
+// went, so that the frame draws in memory while it is made (ui's
+// waitGPU) as the first frame of a window does.
+func TestDropKept(t *testing.T) {
+	if os.Getenv("MYGO_TEST_DROP_KEPT") != "1" {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestDropKept$", "-test.v")
+		cmd.Env = append(os.Environ(), "MYGO_TEST_DROP_KEPT=1")
+		out, err := cmd.CombinedOutput()
+		t.Logf("%s", out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	resetState := func() {
+		prepared.Lock()
+		prepared.busy, prepared.done, prepared.err, prepared.ready = false, false, nil, nil
+		prepared.Unlock()
+		devices.Lock()
+		devices.current, devices.kept = nil, nil
+		devices.Unlock()
+	}
+	resetState()
+	t.Cleanup(resetState)
+	t.Setenv("MYGO_GPU", "1")
+
+	fakeDev := &device{}
+	var makeCalls atomic.Int32
+	prevMake := makeDevice
+	makeDevice = func(bool, string, []platform.DMABUFFormat) (*device, error) {
+		makeCalls.Add(1)
+		return fakeDev, nil
+	}
+	t.Cleanup(func() { makeDevice = prevMake })
+	prevPipe := preparePipelines
+	preparePipelines = func(*device) error { return nil }
+	t.Cleanup(func() { preparePipelines = prevPipe })
+
+	if Prepare(&toolkit{}, nil) {
+		t.Fatal("Prepare reported a device made where none is")
+	}
+	wait.Until(t, "Prepare to make and keep the device", func() bool {
+		devices.Lock()
+		defer devices.Unlock()
+		return devices.kept == fakeDev
+	})
+
+	DropKept()
+	devices.Lock()
+	current, kept := devices.current, devices.kept
+	devices.Unlock()
+	if current != nil || kept != nil {
+		t.Fatalf("the device made for no renderer stayed: current=%v kept=%v", current != nil, kept != nil)
+	}
+
+	if Prepare(&toolkit{}, nil) {
+		t.Fatal("Prepare told of the device DropKept gave back")
+	}
+	wait.Until(t, "the device to be made again", func() bool {
+		prepared.Lock()
+		defer prepared.Unlock()
+		return !prepared.busy
+	})
+	if n := makeCalls.Load(); n != 2 {
+		t.Fatalf("makeDevice called %d times, want 2: one made again after the drop", n)
+	}
+	devices.Lock()
+	current, kept = devices.current, devices.kept
+	devices.Unlock()
+	if current != fakeDev || kept != fakeDev || fakeDev.refs != 1 {
+		t.Fatalf("the device made again: current=%v kept=%v refs=%d", current == fakeDev, kept == fakeDev, fakeDev.refs)
+	}
 }

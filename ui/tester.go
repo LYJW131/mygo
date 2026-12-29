@@ -583,7 +583,7 @@ func (e *engine) menuOwner(id nodeID) nodeID {
 		if e.n(id).flags&flagDisabled != 0 {
 			return 0
 		}
-		if x := e.ext[id]; x != nil && x.onMenu != nil {
+		if x := e.ext[id]; x != nil && x.more.onMenu != nil {
 			return id
 		}
 	}

@@ -73,9 +73,10 @@ func TestWebGLReusesDepartedLayer(t *testing.T) {
 	s := &scene.Scene{Width: 32, Height: 16}
 	compare := func(a, b *scene.Image) {
 		t.Helper()
+		s.Images = []*scene.Image{a, b}
 		s.Ops = []scene.Op{
-			{Kind: scene.OpImage, Image: a, Rect: scene.Rect{W: 16, H: 16}, Src: scene.Rect{W: 16, H: 16}},
-			{Kind: scene.OpImage, Image: b, Rect: scene.Rect{X: 16, W: 16, H: 16}, Src: scene.Rect{W: 16, H: 16}},
+			{Kind: scene.OpImage, ImageIdx: 1, Rect: scene.Rect{W: 16, H: 16}, Src: scene.Rect{W: 16, H: 16}},
+			{Kind: scene.OpImage, ImageIdx: 2, Rect: scene.Rect{X: 16, W: 16, H: 16}, Src: scene.Rect{W: 16, H: 16}},
 		}
 		if err := r.Render(s); err != nil {
 			t.Fatal(err)

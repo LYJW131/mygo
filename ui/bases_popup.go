@@ -117,7 +117,7 @@ func (p *popupBase) triggeredBy(el Element) {
 		p.toggle(1)
 	})
 	x := e.x(id)
-	x.onPointer, x.fingerPans = beforePointer(func(ev PointerEvent) {
+	x.moreOf().onPointer, x.fingerPans = beforePointer(func(ev PointerEvent) {
 		if ev.Kind != PointerPress || ev.Button != 0 || e.pressed != id || e.byFinger {
 			return
 		}
@@ -128,7 +128,7 @@ func (p *popupBase) triggeredBy(el Element) {
 		if p.open.Peek() {
 			e.menuRelease = p.releaseFrom(ev.Window)
 		}
-	}, x.onPointer), x.onPointer == nil || x.fingerPans
+	}, x.more.onPointer), x.more.onPointer == nil || x.fingerPans
 	el.OnKey(func(k KeyEvent) bool {
 		if k.Mods != 0 || p.open.Peek() || e.clicksInside(id, k) {
 			return false
@@ -365,7 +365,7 @@ func (p *popupBase) item(role AccessRole, choose func()) Element {
 		}
 	})
 	// What choosing it does, before its OnClick (engine.click).
-	e.x(id).choose = func() {
+	e.x(id).moreOf().choose = func() {
 		i := p.indexOf(id)
 		if i < 0 {
 			return
@@ -782,7 +782,7 @@ func ContextMenuBase(target Element, open *Signal[bool]) *MenuParts {
 		return m
 	}
 	e := c.e
-	e.x(id).onMenu = func(at Point, keys bool) {
+	e.x(id).moreOf().onMenu = func(at Point, keys bool) {
 		p.l.at = Rect{at.X, at.Y, 0, 0}
 		// Opened from target, as a drawn context menu is (menu.go): it
 		// keeps target's tip away while it shows, and goes with it.

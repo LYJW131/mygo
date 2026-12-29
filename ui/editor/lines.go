@@ -332,6 +332,9 @@ func (ed *editor) tab() bool {
 		}
 	}
 	tab := ed.tabSize()
+	if len(ed.sels) > 1 {
+		return ed.tabMany(tab)
+	}
 	return ed.replaceEach(editTyping, false, func(_ int, s sel) string {
 		if ed.hardTabs() {
 			return "\t"
@@ -341,9 +344,78 @@ func (ed *editor) tab() bool {
 	})
 }
 
+// tabMany shares each physical line's prefix across its ordered carets.
+func (ed *editor) tabMany(tab int) bool {
+	r := &ed.view.text
+	var prefix string
+	var lineStart, groupEnd, at, col int
+	var nextLine int
+	nextAt := -1
+	return ed.replaceEach(editTyping, false, func(i int, s sel) string {
+		if ed.hardTabs() {
+			return "\t"
+		}
+		if i >= groupEnd {
+			// Reuse the line lookup made for the next caret.
+			line := nextLine
+			if nextAt != i {
+				line = r.LineOf(s.head)
+			}
+			groupEnd = i + 1
+			if groupEnd < len(ed.sels) {
+				nextAt, nextLine = groupEnd, r.LineOf(ed.sels[groupEnd].head)
+			}
+			// Keep the ordinary lookup when no other caret shares this line.
+			if groupEnd == len(ed.sels) || nextLine != line {
+				col := columnOf(r.Slice(r.LineStart(line), s.head), tab)
+				return spaces(tab - col%tab)
+			}
+			a, z := r.LineRange(line)
+			for groupEnd < len(ed.sels) && ed.sels[groupEnd].head <= z {
+				groupEnd++
+			}
+			lineStart, at, col = a, 0, 0
+			prefix = r.Slice(a, ed.sels[groupEnd-1].head)
+		}
+		off := s.head - lineStart
+		// Very short prefixes are cheaper to count directly.
+		if len(prefix) <= 32 {
+			return spaces(tab - columnOf(prefix[:off], tab)%tab)
+		}
+		return spaces(tab - advanceTabColumn(prefix, off, tab, &at, &col)%tab)
+	})
+}
+
+// advanceTabColumn counts each fully decoded rune once. An offset inside
+// a rune sees only the bytes of that incomplete rune as replacement runes,
+// just as columnOf on a truncated prefix does, without committing them.
+func advanceTabColumn(s string, off, tab int, at, col *int) int {
+	end := off
+	// Only a continuation byte at off can indicate a rune cut by the
+	// caret. Leave that rune for the next caret if it decodes in full.
+	if off < len(s) && !utf8.RuneStart(s[off]) {
+		for end > *at && off-end < utf8.UTFMax && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		if _, n := utf8.DecodeRuneInString(s[end:]); end+n <= off {
+			end = off
+		}
+	}
+	c := columnFrom(s[*at:end], tab, *col)
+	*at, *col = end, c
+	return c + off - end
+}
+
 // columnOf returns the column after s, tabs going to tab stops.
 func columnOf(s string, tab int) int {
-	col := 0
+	return columnFrom(s, tab, 0)
+}
+
+func columnFrom(s string, tab, col int) int {
+	// Long spans without tabs can count runes in the rope's ASCII fast path.
+	if len(s) >= 64 && strings.IndexByte(s, '\t') < 0 {
+		return col + rope.CountRunes(s)
+	}
 	for _, c := range s {
 		if c == '\t' {
 			col += tab - col%tab
@@ -546,7 +618,8 @@ func (ed *editor) convertCase(cmd Command) bool {
 }
 
 // convertCase converts s: to upper or lower case, title case, or the
-// naming conventions of identifiers.
+// naming conventions of identifiers, which name each line apart, keeping
+// the line and the white space around it.
 func convertCase(s string, cmd Command) string {
 	switch cmd {
 	case Uppercase:
@@ -563,6 +636,21 @@ func convertCase(s string, cmd Command) string {
 			return unicode.ToLower(r)
 		}, s)
 	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		name := strings.TrimSpace(line)
+		converted := nameCase(name, cmd)
+		if converted != "" {
+			lead := len(line) - len(strings.TrimLeftFunc(line, unicode.IsSpace))
+			converted = line[:lead] + converted + line[lead+len(name):]
+		}
+		lines[i] = converted
+	}
+	return strings.Join(lines, "\n")
+}
+
+// nameCase writes s as one identifier in the naming convention of cmd.
+func nameCase(s string, cmd Command) string {
 	// Split into words at underscores, hyphens, spaces and case changes.
 	var words []string
 	var cur []rune

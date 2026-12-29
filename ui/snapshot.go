@@ -140,18 +140,25 @@ func cloneScene(src *scene.Scene, skip []sceneRange, cache map[*scene.Image]*sce
 	}
 
 	for i := range dst.Ops {
-		img := dst.Ops[i].Image
+		op := &dst.Ops[i]
+		if op.ImageIdx <= 0 {
+			continue
+		}
+		img := src.ImageOf(op)
 		if img == nil {
+			op.ImageIdx = 0
 			continue
 		}
 		if img.Scene != nil {
-			dst.Ops[i].Image = cloneCanvasImage(img, cache, spilled)
+			img = cloneCanvasImage(img, cache, spilled)
 		} else if spilled[img] {
-			dst.Ops[i].Image = cloneRasterImage(img, cache)
+			img = cloneRasterImage(img, cache)
 		}
+		dst.SetOpImage(op, img)
 	}
 
 	dst.Glyphs = slices.Clone(src.Glyphs)
+	dst.GlyphTransforms = slices.Clone(src.GlyphTransforms)
 	for _, r := range skip {
 		a := max(r.glA, 0)
 		b := min(r.glB, len(dst.Glyphs))

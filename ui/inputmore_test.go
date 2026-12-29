@@ -357,6 +357,52 @@ func TestOverlayShortcut(t *testing.T) {
 	}
 }
 
+// TestOverlayShortcutAfterTheFocusedButton checks that a button with the
+// focus takes Enter and Space before an overlay's shortcut of them, as
+// before the window's, and that the shortcut gets them elsewhere: Enter on
+// a check box, or in a field.
+func TestOverlayShortcutAfterTheFocusedButton(t *testing.T) {
+	name, agree := NewSignal(""), NewSignal(false)
+	var got []string
+	log := func(s string) func() { return func() { got = append(got, s) } }
+	tt := NewTester(func() {
+		Overlay(func() {
+			Column().Modal().OverlayShortcut(0, KeyEnter, log("enter")).OverlayShortcut(0, KeySpace, log("space")).Children(func() {
+				TextInput(name).Label("Name")
+				Checkbox(agree, "Agree")
+				Button("Cancel").OnClick(log("cancel"))
+			})
+		})
+	}, 300, 200)
+	tt.Frame()
+	for _, c := range []struct {
+		focus string
+		key   Key
+		want  string
+	}{
+		{"Cancel", KeyEnter, "cancel"},
+		{"Cancel", KeySpace, "cancel"},
+		{"Agree", KeyEnter, "enter"},
+		{"Name", KeyEnter, "enter"},
+	} {
+		got = nil
+		if err := tt.Focus(c.focus); err != nil {
+			t.Fatal(err)
+		}
+		tt.Key(0, c.key)
+		tt.Frame()
+		if !slices.Equal(got, []string{c.want}) {
+			t.Errorf("key %v on %s ran %q, want %q alone", c.key, c.focus, got, c.want)
+		}
+	}
+	tt.Focus("Agree")
+	got = nil
+	tt.Key(0, KeySpace)
+	if !agree.Peek() || got != nil {
+		t.Errorf("Space on the check box: checked %v, ran %q", agree.Peek(), got)
+	}
+}
+
 // TestModal checks that an overlay's element of Modal takes the focus,
 // keeps Tab and the pointer, and hides what is behind it from assistive
 // technology, and the focus comes back as it goes.
@@ -421,6 +467,16 @@ func TestPointerDevice(t *testing.T) {
 	tt.Release(Point{10, 10})
 	if len(got) < 2 || got[0].Pointer != PointerPen || got[0].Pressure != 0.8 || got[len(got)-1].Pressure != 0 {
 		t.Fatalf("a pen press: %+v; want PointerPen at 0.8, then 0 as it lifts", got)
+	}
+	// A real in-contact zero-pressure sample must survive when PressureKnown is set,
+	// while an unknown zero while down still defaults to Pointer Events' 0.5.
+	got = nil
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerDown, X: 10, Y: 10, Button: 0, Clicks: 1, Pointer: platform.PointerPen, Pressure: 0, PressureKnown: true})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 12, Y: 10, Pointer: platform.PointerPen, Pressure: 0, PressureKnown: true})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 14, Y: 10, Pointer: platform.PointerPen, Pressure: 0})
+	tt.e.event(platform.SurfaceEvent{Kind: platform.PointerUp, X: 14, Y: 10, Button: 0, Clicks: 1, Pointer: platform.PointerPen, Pressure: 0, PressureKnown: true})
+	if len(got) < 3 || got[0].Pressure != 0 || got[1].Pressure != 0 || got[2].Pressure != 0.5 {
+		t.Fatalf("zero-pressure pen: %+v; want press=0, known move=0, unknown move=0.5", got)
 	}
 }
 

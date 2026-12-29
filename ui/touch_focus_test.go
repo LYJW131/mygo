@@ -139,9 +139,57 @@ func TestMousePressMovesFocusAsItGoesDown(t *testing.T) {
 	}
 }
 
+func TestTouchTapBlursBeforeOnClick(t *testing.T) {
+	for _, name := range []string{"mouse", "finger"} {
+		t.Run(name, func(t *testing.T) {
+			var order []string
+			var saved, sent string
+			val := NewSignal("")
+			tt := NewTester(func() {
+				TextInput(val).Label("Name").OnFocus(func(in bool) {
+					if !in {
+						order = append(order, "OnFocus(false)")
+						saved = val.Peek()
+					}
+				})
+				Button("Save").OnFocus(func(in bool) {
+					if in {
+						order = append(order, "OnFocus(true)")
+					}
+				}).OnClick(func() {
+					order = append(order, "OnClick")
+					sent = val.Peek()
+					val.Set("")
+				})
+			}, 300, 200)
+			defer tt.Close()
+
+			if err := tt.Click("Name"); err != nil {
+				t.Fatal(err)
+			}
+			tt.Type("yo")
+			save, _ := tt.Find("Save")
+			if name == "finger" {
+				tt.FingerDown(save.Center())
+				tt.FingerUp(save.Center())
+			} else {
+				tt.PressButton(save.Center(), 0, 1)
+				tt.ReleaseButton(save.Center(), 0)
+			}
+			if len(order) != 3 || order[0] != "OnFocus(false)" || order[1] != "OnFocus(true)" || order[2] != "OnClick" {
+				t.Fatalf("%s ran %v, want [OnFocus(false) OnFocus(true) OnClick]", name, order)
+			}
+			if saved != "yo" || sent != "yo" || val.Peek() != "" {
+				t.Fatalf("saved=%q sent=%q left=%q, want saved and sent %q and field left empty", saved, sent, val.Peek(), "yo")
+			}
+		})
+	}
+}
+
 // A finger tapping a button while an on-screen keyboard is composing a word
 // commits that word before the button's OnClick runs, while still keeping the
-// keyboard up until the finger lifts and moving focus after the click (#4427).
+// keyboard up until the finger lifts and moving the focus out of the input
+// before the click, as a mouse's click does (#4427, #4629).
 func TestTouchTapButtonCommitsCompositionBeforeClick(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -225,8 +273,8 @@ func TestTouchTapButtonCommitsCompositionBeforeClick(t *testing.T) {
 				t.Fatalf("focus stayed in message after tap: focused=%v active=%v", focused.Peek(), tt.h.input.Active)
 			}
 			if tc.clear {
-				if val.Peek() != "" || blurred != "" {
-					t.Fatalf("after clearing in OnClick: value=%q blurred=%q, want both empty", val.Peek(), blurred)
+				if val.Peek() != "" || blurred != "hello world" {
+					t.Fatalf("after clearing in OnClick: value=%q blurred=%q, want %q and %q", val.Peek(), blurred, "", "hello world")
 				}
 				return
 			}

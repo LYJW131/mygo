@@ -22,8 +22,10 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unsafe"
 
 	"github.com/egoist/mygo/internal/l10n"
+	sa "github.com/egoist/mygo/internal/styleattr"
 	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -125,8 +127,9 @@ type Options struct {
 	// CodeBlock, when set, makes code blocks in place of DefaultCodeBlock,
 	// which it can call to wrap it; Code makes the code blocks of the
 	// languages it lists, as "mermaid", in place of either. They run once,
-	// as the block shows: read the block's Code and Open in bindings to
-	// follow it as it is written.
+	// as the block shows: read the block's Code and Open in bindings, or
+	// in a ui.Dynamic, to follow it as it is written. Read in the hook
+	// itself they never change, which development builds report.
 	CodeBlock func(b *CodeBlockView)
 	Code      map[string]func(b *CodeBlockView)
 	// WrapCode wraps the lines of code blocks rather than scrolling them
@@ -1016,6 +1019,9 @@ type pieceRow struct {
 	// (link.tip) but in a fixed row.
 	link paraLink
 	tip  *ui.Signal[string]
+	// at and tail are where the piece starts in its paragraph's runes,
+	// from the start and from the end, to match links across edits.
+	at, tail int
 	// block is the block row the piece is in.
 	block *blockRow
 	// obj is the object, sz its width, height and depth, which size
@@ -1055,21 +1061,19 @@ func kindOf(p *para, pc piece) uint8 {
 
 // syncPieces makes the rows of the pieces of r's paragraph follow them:
 // those that stay their kind take what changed, so that a paragraph
-// streaming in sets the words of its last piece alone. A settled view's
-// rows are fixed, without signals, and made anew as they change.
+// streaming in sets the words of its last piece alone, and links keep
+// their rows as pieces around them change. A settled view's rows are
+// fixed, without signals, and made anew as they change.
 func (st *viewState) syncPieces(r *blockRow) {
 	p := &r.para
 	var cur []*pieceRow
 	if r.pieces != nil {
 		cur = r.pieces.Peek()
 	}
-	keeps := func(k int, pc piece, from int) bool {
-		return k < len(cur) && cur[k].kind == kindOf(p, pc) && (!cur[k].fixed || cur[k].shows(p, pc, from))
-	}
 	same := len(cur) == len(p.pieces)
 	from := 0
 	for k, pc := range p.pieces {
-		if !same || !keeps(k, pc, from) {
+		if !same || !canReusePiece(cur[k], p, pc, from) {
 			same = false
 			break
 		}
@@ -1079,20 +1083,19 @@ func (st *viewState) syncPieces(r *blockRow) {
 	if !same {
 		fixed := st.settled()
 		rows = make([]*pieceRow, len(p.pieces))
-		from = 0
-		for k, pc := range p.pieces {
-			if keeps(k, pc, from) {
-				rows[k] = cur[k]
-			} else {
+		if len(cur) == 0 {
+			for k, pc := range p.pieces {
 				rows[k] = newPieceRow(kindOf(p, pc), fixed)
 			}
-			from = pc.end
+		} else {
+			matchPieces(rows, cur, p, fixed)
 		}
 	}
 	from = 0
 	for k, pc := range p.pieces {
 		row := rows[k]
 		row.block = r
+		row.at, row.tail = piecePos(p, from)
 		if pc.link != 0 {
 			row.link = p.links[pc.link-1]
 			if row.tip != nil {
@@ -1119,6 +1122,140 @@ func (st *viewState) syncPieces(r *blockRow) {
 		r.pieces = ui.NewSignalFunc(rows, slices.Equal)
 	} else if !same {
 		r.pieces.Set(rows)
+	}
+}
+
+// matchPieces fills rows from cur where existing pieces can be reused,
+// matching link pieces by kind, target, text and position before plain
+// pieces so a focused link keeps its row as pieces around it change.
+func matchPieces(rows, cur []*pieceRow, p *para, fixed bool) {
+	var usedBuf [16]bool
+	used := usedBuf[:0]
+	if len(cur) <= len(usedBuf) {
+		used = usedBuf[:len(cur)]
+	} else {
+		used = make([]bool, len(cur))
+	}
+	type pieceSpan struct{ from, at, tail int }
+	var spanBuf [16]pieceSpan
+	spans := spanBuf[:0]
+	if len(p.pieces) <= len(spanBuf) {
+		spans = spanBuf[:len(p.pieces)]
+	} else {
+		spans = make([]pieceSpan, len(p.pieces))
+	}
+	hasNewLinks := false
+	from := 0
+	for k, pc := range p.pieces {
+		at, tail := piecePos(p, from)
+		spans[k] = pieceSpan{from, at, tail}
+		if pc.link != 0 {
+			hasNewLinks = true
+		}
+		from = pc.end
+	}
+	hasOldLinks := false
+	if hasNewLinks {
+		for _, old := range cur {
+			if old.kind&pieceLink != 0 {
+				hasOldLinks = true
+				break
+			}
+		}
+	}
+	if hasNewLinks && hasOldLinks {
+		// Match links in order of strength: same content at the same
+		// start offset, then same end offset, then anywhere in order,
+		// and finally same target with changed content (non-fixed).
+		for pass := range 4 {
+			for k, pc := range p.pieces {
+				if pc.link == 0 || rows[k] != nil {
+					continue
+				}
+				sp := spans[k]
+				for i, old := range cur {
+					if used[i] || !canReusePiece(old, p, pc, sp.from) {
+						continue
+					}
+					if pass < 3 && !samePieceContent(old, p, pc, sp.from) {
+						continue
+					}
+					if pass == 0 && old.at != sp.at {
+						continue
+					}
+					if pass == 1 && old.tail != sp.tail {
+						continue
+					}
+					rows[k] = old
+					used[i] = true
+					break
+				}
+			}
+		}
+	}
+	for k, pc := range p.pieces {
+		if rows[k] != nil {
+			continue
+		}
+		if pc.link == 0 && k < len(cur) && !used[k] && canReusePiece(cur[k], p, pc, spans[k].from) {
+			rows[k] = cur[k]
+			used[k] = true
+			continue
+		}
+		rows[k] = newPieceRow(kindOf(p, pc), fixed)
+	}
+}
+
+func piecePos(p *para, from int) (at, tail int) {
+	if from < len(p.marks) {
+		at = p.marks[from].rune
+	} else {
+		at = p.runes
+	}
+	return at, p.runes - at
+}
+
+func canReusePiece(row *pieceRow, p *para, pc piece, from int) bool {
+	if row.kind != kindOf(p, pc) {
+		return false
+	}
+	if pc.link != 0 && !sameLinkTarget(row.link, p.links[pc.link-1]) {
+		return false
+	}
+	return !row.fixed || row.shows(p, pc, from)
+}
+
+func sameLinkTarget(a, b paraLink) bool {
+	return a.dest == b.dest && a.note == b.note
+}
+
+func samePieceContent(row *pieceRow, p *para, pc piece, from int) bool {
+	if pc.obj != 0 {
+		return true
+	}
+	return sameSpansText(row.cur, p.spans[from:pc.end])
+}
+
+func sameSpansText(a, b []ui.Span) bool {
+	i, ai, j, bj := 0, 0, 0, 0
+	for {
+		for i < len(a) && ai == len(a[i].Text) {
+			i++
+			ai = 0
+		}
+		for j < len(b) && bj == len(b[j].Text) {
+			j++
+			bj = 0
+		}
+		if i == len(a) || j == len(b) {
+			return i == len(a) && j == len(b)
+		}
+		n := min(len(a[i].Text)-ai, len(b[j].Text)-bj)
+		if a[i].Text[ai:ai+n] != b[j].Text[bj:bj+n] {
+			return false
+		}
+		ai += n
+		bj += n
 	}
 }
 
@@ -1153,8 +1290,33 @@ func newPieceRow(kind uint8, fixed bool) *pieceRow {
 
 // sameSpan reports whether two spans look alike.
 func sameSpan(a, b ui.Span) bool {
-	return a.Text == b.Text && a.Style == b.Style && a.Box == b.Box &&
+	return a.Text == b.Text && sameAttr(a.Style, b.Style) && a.Box == b.Box &&
 		a.ObjectWidth == b.ObjectWidth && a.ObjectHeight == b.ObjectHeight && a.ObjectDescent == b.ObjectDescent
+}
+
+// sameAttr reports whether two constant span style attributes match,
+// comparing style.Of bundles by their constituent attributes rather than
+// bundle pointer identity.
+func sameAttr(a, b style.Attr) bool {
+	if a == b {
+		return true
+	}
+	oa, ob := sa.OpOf(&a), sa.OpOf(&b)
+	if oa != ob || oa == nil {
+		return false
+	}
+	if oa.Kind == sa.KindBundle {
+		_, _, pa := sa.Words(a)
+		_, _, pb := sa.Words(b)
+		ba, bb := (*sa.Bundle)(pa), (*sa.Bundle)(pb)
+		return len(ba.Parts) == 0 && len(bb.Parts) == 0 && slices.EqualFunc(ba.Consts, bb.Consts, sameAttr)
+	}
+	if oa.Kind == sa.KindPlain && oa.Unit == sa.UFont {
+		la, _, pa := sa.Words(a)
+		lb, _, pb := sa.Words(b)
+		return la == lb && unsafe.String((*byte)(pa), int(la)) == unsafe.String((*byte)(pb), int(lb))
+	}
+	return false
 }
 
 // openNote opens the footnote that reference row points to, revealing
@@ -1483,16 +1645,31 @@ func (st *viewState) content(c *ui.Context, r *blockRow) {
 	}
 }
 
+func pieceRowKey(r *pieceRow) *pieceRow { return r }
+
+// plainPiece returns the single plain-text piece of pieces, or nil when
+// the paragraph has links, inline objects, or multiple pieces: plain
+// paragraphs avoid a For's map and per-row group while paragraphs with
+// links keep each piece's element across edits.
+func plainPiece(pieces []*pieceRow) *pieceRow {
+	if len(pieces) == 1 && pieces[0].kind == 0 {
+		return pieces[0]
+	}
+	return nil
+}
+
 // text makes the text of a paragraph, a heading or a cell, in style s:
-// a RichText of its pieces, words from data, links and objects. Their
-// elements are made anew only as pieces come or go: as a paragraph
-// streams in, its last piece's words change alone.
+// a RichText of its pieces, words from data, links and objects. Each
+// piece row keeps its own element while it stays in the paragraph, so a
+// focused link keeps the keyboard as pieces around it change.
 func (st *viewState) text(r *blockRow, s style.Attr) ui.Element {
 	el := ui.RichText(func() {
-		ui.Dynamic(func() {
-			for _, row := range r.pieces.Get() {
-				st.piece(row)
+		ui.DynamicOn(func() *pieceRow { return plainPiece(r.pieces.Get()) }, func(plain *pieceRow) {
+			if plain != nil {
+				st.piece(plain)
+				return
 			}
+			ui.For(r.pieces, pieceRowKey, st.piece)
 		})
 	}).Style(s)
 	st.note(el, r, nil, -1)

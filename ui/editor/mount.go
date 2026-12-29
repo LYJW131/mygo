@@ -94,7 +94,8 @@ func (ed *editor) mount(c *ui.Context, st *State, buf *Buffer, opts func() optio
 		}
 		root.AccessChildren(ed.accessLinesFn)
 	}
-	root.OnKey(ed.onKey).OnPointer(ed.onPointer).OnScroll(func(ev ui.ScrollEvent) bool { return ed.onScroll(ev.Distance()) }).
+	root.OnKey(ed.onKey).OnPointer(ed.onPointer).DragWhere(ed.fingerDrags).
+		OnScroll(func(ev ui.ScrollEvent) bool { return ed.onScroll(ev.Distance()) }).
 		OnHover(ed.onHover).OnFocus(ed.onFocus).ContextMenu(ed.menu).Draw(ed.paintBackground)
 	ed.root = root
 	root.Children(func() {
@@ -1134,6 +1135,15 @@ func (ed *editor) onPointer(ev ui.PointerEvent) {
 	}
 	ed.input(in)
 	ed.afterInput()
+}
+
+// Viewer returns the diff viewer the editor is a side of, whose context
+// menu, if the app gave it one, replaces the editor's (ui.TextInputClient).
+func (ed *editor) Viewer() ui.Element {
+	if ds, ok := ed.o.decor.(*diffSide); ok {
+		return ds.d.root
+	}
+	return ui.Element{}
 }
 
 // PointerCursor hears the pointer move over the editor unpressed, and

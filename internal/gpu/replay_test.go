@@ -226,7 +226,7 @@ func TestCanvasScratchPreservesReplay(t *testing.T) {
 	}
 	frame := &Builder{Differ: &scene.Differ{Reach: 2}}
 	var canvas, whole Builder
-	for i := range 3 {
+	for i := range 4 {
 		if i == 2 {
 			err := canvas.WithFrameScratch(frame, func() error {
 				canvas.Build(layer, nil)
@@ -239,7 +239,14 @@ func TestCanvasScratchPreservesReplay(t *testing.T) {
 				t.Fatalf("canvas kept borrowed storage after drawing: %v", err)
 			}
 		}
-		s.Ops[1].Color.R++
+		if i == 1 {
+			// Change op count once so startReplay swaps the previous frame's
+			// Instances into frame.rp.last instead of patching in place.
+			s.Ops = append(s.Ops, s.Ops[len(s.Ops)-1])
+			s.Ops[len(s.Ops)-1].Rect.X += 4
+		} else {
+			s.Ops[1].Color.R++
+		}
 		frame.Differ.Diff(s)
 		frame.Build(s, nil)
 		whole.Build(s, nil)
@@ -417,6 +424,80 @@ func TestReplaySteadySpanAndCullUpgrade(t *testing.T) {
 			default:
 				sc.Ops[1].Color.G = 200
 				return "keep cached subset"
+			}
+		})
+	}
+}
+
+// TestTryPatchPaths verifies Builder.tryPatch across 0-change frames, Path 2A
+// (exact in-place overwrite), Path 2B (instance/run count splice with steady
+// span rebuild), clip/occluder bail-outs, and fallback to full replay.
+func TestTryPatchPaths(t *testing.T) {
+	rows := gputest.RowsScene(1200, 800, 40)
+	for _, conf := range replayConfigs {
+		s := &scene.Scene{
+			Width: rows.Width, Height: rows.Height, Clear: rows.Clear,
+			MaskAtlas: rows.MaskAtlas, Text: rows.Text,
+			Ops: slices.Clone(rows.Ops), Glyphs: slices.Clone(rows.Glyphs),
+		}
+		// Find first glyph op for instance-count splice tests.
+		gOp := -1
+		for i := range s.Ops {
+			if s.Ops[i].Kind == scene.OpGlyphs && s.Ops[i].End-s.Ops[i].Start >= 3 {
+				gOp = i
+				break
+			}
+		}
+		if gOp < 0 {
+			t.Fatal("RowsScene has no glyph op with >= 3 glyphs")
+		}
+		origEnd := s.Ops[gOp].End
+		replayFrames(t, s, conf.set, 12, func(step int) string {
+			switch step {
+			case 1:
+				return "0-change"
+			case 2:
+				// Path 2A: single fill color edit in place.
+				s.Ops[len(s.Ops)/2].Color.R ^= 0x33
+				return "path2a single"
+			case 3:
+				// Path 2A: two ops edited in place.
+				s.Ops[len(s.Ops)/2].Color.G ^= 0x44
+				s.Ops[len(s.Ops)-2].Color.B ^= 0x55
+				return "path2a multi"
+			case 4:
+				// Path 2B: shrink glyph op instance count.
+				s.Ops[gOp].End = origEnd - 2
+				return "path2b shrink single"
+			case 5:
+				// Path 2B: grow glyph op + edit a second op simultaneously.
+				s.Ops[gOp].End = origEnd
+				s.Ops[gOp+1].Color.R ^= 0x77
+				return "path2b grow multi"
+			case 6:
+				// Path 2B: net-zero instance delta across two ops.
+				s.Ops[gOp].End = origEnd - 1
+				s.Ops[len(s.Ops)-2].Color.R ^= 0x11
+				return "path2b edit multi 2"
+			case 7:
+				// Restore glyph op.
+				s.Ops[gOp].End = origEnd
+				return "path2b restore"
+			case 8:
+				// Bail-out: op becomes a giant occluder covering earlier ops.
+				s.Ops[len(s.Ops)-2] = scene.Op{Kind: scene.OpFill, Rect: scene.Rect{W: 1200, H: 800}, Color: scene.Color{R: 10, G: 20, B: 30, A: 255}}
+				return "bailout occluder"
+			case 9:
+				// Path 2A after occluder bailout: edit an op after occluder.
+				s.Ops[len(s.Ops)-1].Color.G ^= 0x22
+				return "after occluder"
+			case 10:
+				// Structural op delete forces full replay after tryPatch frames.
+				s.Ops = slices.Delete(s.Ops, 1, 2)
+				return "structural delete"
+			default:
+				s.Ops[0].Color.B ^= 0x66
+				return "post-delete patch"
 			}
 		})
 	}

@@ -284,14 +284,14 @@ func (s *surface) listen() {
 			return
 		}
 		x, y := s.point(e)
-		pointer, _ := device(e)
+		pointer, _, _ := device(e)
 		s.send(cancelEvent(pointer, x, y, s.mods(e)))
 	})
 	s.on(c, "pointerleave", true, func(e js.Value) {
 		if !primary(e) {
 			return
 		}
-		pointer, _ := device(e)
+		pointer, _, _ := device(e)
 		s.send(platform.SurfaceEvent{Kind: platform.PointerLeave, Pointer: pointer})
 	})
 	// iOS sends a tap's mouse events even though its pointerdown was
@@ -711,7 +711,7 @@ func (s *surface) sendPointerSample(kind platform.SurfaceEventKind, e js.Value) 
 // pointerSample returns an event of kind with the device, pressure, time
 // and pen angles of the pointer event e.
 func pointerSample(kind platform.SurfaceEventKind, e js.Value) platform.SurfaceEvent {
-	pointer, pressure := device(e)
+	pointer, pressure, pressureKnown := device(e)
 	time, tiltX, tiltY, twist := 0.0, 0, 0, 0
 	if v := e.Get("timeStamp"); v.Type() == js.TypeNumber {
 		time = v.Float()
@@ -725,7 +725,7 @@ func pointerSample(kind platform.SurfaceEventKind, e js.Value) platform.SurfaceE
 	if v := e.Get("twist"); v.Type() == js.TypeNumber {
 		twist = v.Int()
 	}
-	return platform.SurfaceEvent{Kind: kind, Pointer: pointer, Pressure: pressure, Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist}
+	return platform.SurfaceEvent{Kind: kind, Pointer: pointer, Pressure: pressure, PressureKnown: pressureKnown, Time: time, TiltX: tiltX, TiltY: tiltY, Twist: twist}
 }
 
 // touch sends a finger's pointer event as a touch of kind, by its
@@ -736,14 +736,14 @@ func (s *surface) touch(e js.Value, kind platform.SurfaceEventKind) {
 		return
 	}
 	x, y := s.point(e)
-	_, pressure := device(e)
+	_, pressure, pressureKnown := device(e)
 	w, h := contact(e)
 	time := 0.0
 	if v := e.Get("timeStamp"); v.Type() == js.TypeNumber {
 		time = v.Float()
 	}
 	s.send(platform.SurfaceEvent{Kind: kind, ID: uint64(e.Get("pointerId").Int()), X: x, Y: y, Mods: s.mods(e), Pressure: pressure,
-		Width: w, Height: h, Time: time})
+		PressureKnown: pressureKnown, Width: w, Height: h, Time: time})
 }
 
 // cancelEvent returns the event of a pointer the browser took (pointercancel)
@@ -773,7 +773,7 @@ func contact(e js.Value) (w, h float64) {
 
 // device returns the device of a pointer event (pointerType) and its
 // pressure, which browsers give a mouse too: 0.5 while a button is down.
-func device(e js.Value) (platform.PointerKind, float64) {
+func device(e js.Value) (platform.PointerKind, float64, bool) {
 	k := platform.PointerMouse
 	if t := e.Get("pointerType"); t.Type() == js.TypeString {
 		switch t.String() {
@@ -784,9 +784,9 @@ func device(e js.Value) (platform.PointerKind, float64) {
 		}
 	}
 	if p := e.Get("pressure"); p.Type() == js.TypeNumber {
-		return k, p.Float()
+		return k, p.Float(), k == platform.PointerPen
 	}
-	return k, 0
+	return k, 0, false
 }
 
 // chord returns the press or release of button, a DOM pointermove's, with

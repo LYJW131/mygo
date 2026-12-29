@@ -34,6 +34,11 @@ import (
 )
 ```
 
+Decode WebP so, rather than with that package and `ui.NewBitmap`: it gives
+the colors of pictures with losses washed out
+([golang/go#40173](https://github.com/golang/go/issues/40173)), which
+`DecodeBitmap`, `DecodeBitmapScaled` and `DecodeImage` put right.
+
 A bitmap shown much smaller than its pixels, as a photo in a thumbnail,
 draws from copies of it halved again and again, made as it first shows
 that small: as smooth as it is at its size, where a GPU sampling the

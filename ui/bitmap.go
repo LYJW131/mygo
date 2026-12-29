@@ -72,7 +72,7 @@ func DecodeBitmapScaled(data []byte, maxSide int) (*Bitmap, error) {
 	if pngTooShort(data) {
 		return nil, png.FormatError("not enough pixel data")
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, err := decodeRegistered(data)
 	if err != nil {
 		return nil, err
 	}
@@ -187,13 +187,53 @@ func shrinkRow(out, pix []byte, width, rows int) {
 	}
 }
 
+// decodeRegistered decodes data in a format registered with package image, in
+// the colors it has. golang.org/x/image/webp gives the planes of a WebP with
+// losses as it keeps them, from 16 to 235 and 240, in the types of package
+// image, whose planes go from 0 to 255: its white would show gray
+// (golang/go#40173). Another decoder's RGBA is left as it is.
+func decodeRegistered(data []byte) (image.Image, error) {
+	img, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if format == "webp" {
+		switch m := img.(type) {
+		case *image.YCbCr:
+			widenPlanes(m)
+		case *image.NYCbCrA:
+			widenPlanes(&m.YCbCr)
+		}
+	}
+	return img, nil
+}
+
+// widenPlanes stretches m's planes, just decoded and nobody else's, from the
+// range of video, 16 to 235 and for the colors 240, to 0 to 255.
+func widenPlanes(m *image.YCbCr) {
+	var luma, chroma [256]byte
+	for i := range 256 {
+		luma[i] = byte(max(0, min(math.Round(float64(i-16)*255/219), 255)))
+		chroma[i] = byte(max(0, min(math.Round(128+float64(i-128)*255/224), 255)))
+	}
+	for i, v := range m.Y {
+		m.Y[i] = luma[v]
+	}
+	for i, v := range m.Cb {
+		m.Cb[i] = chroma[v]
+	}
+	for i, v := range m.Cr {
+		m.Cr[i] = chroma[v]
+	}
+}
+
 // decodeImage decodes the bytes to a premultiplied RGBA bitmap, upright
 // as a JPEG's EXIF orientation says.
 func decodeImage(data []byte) (*scene.Image, error) {
 	if pngTooShort(data) {
 		return nil, png.FormatError("not enough pixel data")
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, err := decodeRegistered(data)
 	if err != nil {
 		return nil, err
 	}

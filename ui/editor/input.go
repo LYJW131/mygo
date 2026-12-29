@@ -225,6 +225,27 @@ func (ed *editor) regionAt(x, y float32) region {
 	return regionText
 }
 
+// fingerDrags reports whether a finger landing at x, y drags what is there,
+// as a mouse does, rather than scroll the editor (ui.Element.DragWhere): the
+// thumb of a scroll bar that stays, or the numbers of a diff's lines, which
+// select them. Over the bars that only a pointer shows it scrolls the text.
+func (ed *editor) fingerDrags(x, y float32) bool {
+	if ed.c == nil {
+		return false // unmounted
+	}
+	ed.followOptions()
+	switch ed.regionAt(x, y) {
+	case regionVScroll:
+		return ed.barsStay(ed.c.Preferences()) && ed.bar(false).onThumb(y)
+	case regionHScroll:
+		return ed.barsStay(ed.c.Preferences()) && ed.bar(true).onThumb(x)
+	case regionGutter:
+		ds, ok := ed.o.decor.(*diffSide)
+		return ok && ds.selectsLineAt(ed, y)
+	}
+	return false
+}
+
 func (ed *editor) pointerDown(ev InputEvent) bool {
 	ed.pointer, ed.pointerIn = ui.Point{X: ev.X, Y: ev.Y}, true
 	ed.region = ed.regionAt(ev.X, ev.Y)
@@ -606,13 +627,14 @@ func (ed *editor) laidScrollX() float32 {
 
 // scrollbarPress grabs a thumb, or jumps to where the track was pressed.
 func (ed *editor) scrollbarPress(ev InputEvent, horizontal bool) bool {
-	t0, n := ed.bar(horizontal).Thumb()
+	bar := ed.bar(horizontal)
+	t0, n := bar.Thumb()
 	pos := ev.Y
 	if horizontal {
 		pos = ev.X
 	}
 	ed.scrollbar = scrollbarDrag{active: true, horizontal: horizontal}
-	if pos >= t0 && pos <= t0+n {
+	if bar.onThumb(pos) {
 		ed.scrollbar.grab = pos - t0
 	} else {
 		ed.scrollbar.grab = n / 2
@@ -970,6 +992,7 @@ func (ed *editor) SetTextSelection(r ui.TextInputRange) {
 	ed.UnmarkText()
 	t := &ed.view.text
 	ed.setSels([]sel{ed.newSel(t.FromUTF16(r.Start), t.FromUTF16(r.End))}, revealFit)
+	ed.afterInput()
 }
 
 func (ed *editor) BoundsForRange(r ui.TextInputRange) (ui.Rect, ui.TextInputRange, bool) {

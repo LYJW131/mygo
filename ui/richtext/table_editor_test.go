@@ -796,3 +796,310 @@ func TestTableEnterWithSelection(t *testing.T) {
 		noRows(t, "0..endOfTable Enter", doc.Text())
 	})
 }
+
+// Editing across an empty paragraph adjacent to a table must never merge
+// surrounding text or another table into a kept row, and typing or pasting
+// over a leading empty paragraph into a kept row must sanitize cell text
+// instead of injecting raw tabs/newlines or overwriting the row's style.
+func TestTableEmptyParagraphBoundaryEdits(t *testing.T) {
+	row := func(r TableRow, s string) Paragraph {
+		return Paragraph{Style: ParagraphStyle{Row: r, Columns: "--"}, Runs: []Run{{Text: s}}}
+	}
+	allParas := func(txt Text) []Paragraph {
+		var out []Paragraph
+		for _, p := range txt.Paragraphs() {
+			out = append(out, p)
+		}
+		return out
+	}
+
+	t.Run("delete from paragraph before empty line into header keeps table", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			para("Before."),
+			Paragraph{},
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+		// Select "ore.\n\na" from Before. across the empty paragraph into header cell "a".
+		doc.SetSelection(3, doc.Text().paraStart(2)+1)
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+
+		ps := allParas(doc.Text())
+		if len(ps) != 3 {
+			t.Fatalf("paragraphs: %d (%q), want 3", len(ps), doc.Text().String())
+		}
+		if ps[0].Style.Row != NoRow || plainOf(ps[0]) != "Bef" {
+			t.Fatalf("p0 = %q (row=%v), want %q (NoRow)", plainOf(ps[0]), ps[0].Style.Row, "Bef")
+		}
+		if ps[1].Style.Row != HeaderRow || ps[2].Style.Row != BodyRow {
+			t.Fatalf("table row styles = [%v, %v], want [HeaderRow, BodyRow]", ps[1].Style.Row, ps[2].Style.Row)
+		}
+		if cells := tableCells(doc.Text()); len(cells) != 2 || len(cells[0]) != 2 || cells[0][0] != "" || cells[0][1] != "b" {
+			t.Fatalf("cells = %q, want [[ b] [1 2]]", cells)
+		}
+	})
+
+	t.Run("delete from end of Before across empty line to header start keeps header", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			para("Before."),
+			Paragraph{},
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+		// Select "\n\n" between "Before." and "a\tb".
+		doc.SetSelection(len("Before."), doc.Text().paraStart(2))
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+
+		ps := allParas(doc.Text())
+		if len(ps) != 3 {
+			t.Fatalf("paragraphs: %d (%q), want 3", len(ps), doc.Text().String())
+		}
+		if ps[0].Style.Row != NoRow || plainOf(ps[0]) != "Before." {
+			t.Fatalf("p0 = %q (row=%v), want %q (NoRow)", plainOf(ps[0]), ps[0].Style.Row, "Before.")
+		}
+		if ps[1].Style.Row != HeaderRow || plainOf(ps[1]) != "a\tb" {
+			t.Fatalf("p1 = %q (row=%v), want %q (HeaderRow)", plainOf(ps[1]), ps[1].Style.Row, "a\tb")
+		}
+	})
+
+	t.Run("delete from table across empty line into After keeps After outside table", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+			Paragraph{},
+			para("After."),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+		// Select "2\n\nAf" from BodyRow across the empty paragraph into "After.".
+		start := doc.Text().paraStart(1) + len("1\t")
+		end := doc.Text().paraStart(3) + 2
+		doc.SetSelection(start, end)
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+
+		ps := allParas(doc.Text())
+		if len(ps) != 3 {
+			t.Fatalf("paragraphs: %d (%q), want 3", len(ps), doc.Text().String())
+		}
+		if ps[0].Style.Row != HeaderRow || ps[1].Style.Row != BodyRow {
+			t.Fatalf("table row styles = [%v, %v], want [HeaderRow, BodyRow]", ps[0].Style.Row, ps[1].Style.Row)
+		}
+		if cells := tableCells(doc.Text()); len(cells) != 2 || len(cells[1]) != 2 || cells[1][0] != "1" || cells[1][1] != "" {
+			t.Fatalf("cells = %q, want [[a b] [1 ]]", cells)
+		}
+		if ps[2].Style.Row != NoRow || plainOf(ps[2]) != "ter." {
+			t.Fatalf("p2 = %q (row=%v), want %q (NoRow)", plainOf(ps[2]), ps[2].Style.Row, "ter.")
+		}
+	})
+
+	t.Run("delete from table across empty line to start of After keeps After outside table", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+			Paragraph{},
+			para("After."),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+		// Select "2\n\n" up to the start of "After.".
+		start := doc.Text().paraStart(1) + len("1\t")
+		end := doc.Text().paraStart(3)
+		doc.SetSelection(start, end)
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+
+		ps := allParas(doc.Text())
+		if len(ps) != 3 {
+			t.Fatalf("paragraphs: %d (%q), want 3", len(ps), doc.Text().String())
+		}
+		if cells := tableCells(doc.Text()); len(cells) != 2 || cells[1][1] != "" {
+			t.Fatalf("cells = %q, want [[a b] [1 ]]", cells)
+		}
+		if ps[2].Style.Row != NoRow || plainOf(ps[2]) != "After." {
+			t.Fatalf("p2 = %q (row=%v), want %q (NoRow)", plainOf(ps[2]), ps[2].Style.Row, "After.")
+		}
+	})
+
+	t.Run("delete across empty line between two tables keeps both tables separate", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+			Paragraph{},
+			row(HeaderRow, "x\ty"),
+			row(BodyRow, "3\t4"),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+		// Select from "2" in table 1 across the empty paragraph through "x" in table 2.
+		start := doc.Text().paraStart(1) + len("1\t")
+		end := doc.Text().paraStart(3) + 1
+		doc.SetSelection(start, end)
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+
+		ps := allParas(doc.Text())
+		if len(ps) != 5 {
+			t.Fatalf("paragraphs: %d (%q), want 5", len(ps), doc.Text().String())
+		}
+		if ps[0].Style.Row != HeaderRow || ps[1].Style.Row != BodyRow ||
+			ps[2].Style.Row != NoRow || plainOf(ps[2]) != "" ||
+			ps[3].Style.Row != HeaderRow || ps[4].Style.Row != BodyRow {
+			t.Fatalf("styles = [%v %v %v %v %v], text=%q",
+				ps[0].Style.Row, ps[1].Style.Row, ps[2].Style.Row, ps[3].Style.Row, ps[4].Style.Row, doc.Text().String())
+		}
+		cells := tableCells(doc.Text())
+		if len(cells) != 4 || len(cells[1]) != 2 || cells[1][1] != "" || len(cells[2]) != 2 || cells[2][0] != "" || cells[2][1] != "y" {
+			t.Fatalf("cells = %q", cells)
+		}
+	})
+
+	t.Run("delete across multiple empty lines before and after table keeps structure", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			para("Before."),
+			Paragraph{},
+			Paragraph{},
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+			Paragraph{},
+			Paragraph{},
+			para("After."),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+
+		// Bridge before table across two empty lines.
+		doc.SetSelection(3, doc.Text().paraStart(3)+1)
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+		ps := allParas(doc.Text())
+		if len(ps) != 6 || ps[0].Style.Row != NoRow || plainOf(ps[0]) != "Bef" || ps[1].Style.Row != HeaderRow {
+			t.Fatalf("after before-bridge: len=%d text=%q", len(ps), doc.Text().String())
+		}
+
+		// Bridge after table across two empty lines.
+		start := doc.Text().paraStart(2) + len("1\t")
+		end := doc.Text().paraStart(5) + 2
+		doc.SetSelection(start, end)
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+		ps = allParas(doc.Text())
+		if len(ps) != 4 || ps[1].Style.Row != HeaderRow || ps[2].Style.Row != BodyRow || ps[3].Style.Row != NoRow || plainOf(ps[3]) != "ter." {
+			t.Fatalf("after after-bridge: len=%d text=%q", len(ps), doc.Text().String())
+		}
+	})
+
+	t.Run("paste plain text with tabs and newlines over leading empty para into header stays in cell", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			Paragraph{},
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+		doc.SetSelection(0, 2) // "\na"
+		tt.Frame()
+		tt.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.Text, []byte("x\ty\nz")))))
+		tt.Key(ui.Cmd, ui.KeyV)
+
+		ps := allParas(doc.Text())
+		if len(ps) != 2 || ps[0].Style.Row != HeaderRow || ps[1].Style.Row != BodyRow {
+			t.Fatalf("paragraphs after plain paste: len=%d styles=[%v,%v] text=%q", len(ps), ps[0].Style.Row, ps[len(ps)-1].Style.Row, doc.Text().String())
+		}
+		if cells := tableCells(doc.Text()); len(cells) != 2 || len(cells[0]) != 2 || cells[0][0] != "x y\u2028z" || cells[0][1] != "b" {
+			t.Fatalf("cells after plain paste = %q, want [[x y\\u2028z b] [1 2]]", cells)
+		}
+	})
+
+	t.Run("paste rich HTML over leading empty para into header keeps header row style", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			Paragraph{},
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+		doc.SetSelection(0, 2) // "\na"
+		tt.Frame()
+		tt.SetClipboardData(transfer.New(transfer.NewItem(
+			transfer.Bytes(transfer.HTML, []byte("<p><b>x</b></p><p>y\tz</p>")),
+			transfer.Bytes(transfer.Text, []byte("x\ny\tz")),
+		)))
+		tt.Key(ui.Cmd, ui.KeyV)
+
+		ps := allParas(doc.Text())
+		if len(ps) != 2 || ps[0].Style.Row != HeaderRow || ps[1].Style.Row != BodyRow {
+			t.Fatalf("paragraphs after HTML paste: len=%d text=%q", len(ps), doc.Text().String())
+		}
+		if cells := tableCells(doc.Text()); len(cells) != 2 || len(cells[0]) != 2 || cells[0][0] != "x\u2028y z" || cells[0][1] != "b" {
+			t.Fatalf("cells after HTML paste = %q, want [[x\\u2028y z b] [1 2]]", cells)
+		}
+		if a := doc.Text().AttributesAt(0); a.Weight != 700 {
+			t.Fatalf("pasted bold attribute lost: %+v", a)
+		}
+	})
+
+	t.Run("paste single-paragraph rich HTML over leading empty para into header keeps header style", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			Paragraph{},
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+		doc.SetSelection(0, 2) // "\na"
+		tt.Frame()
+		tt.SetClipboardData(transfer.New(transfer.NewItem(
+			transfer.Bytes(transfer.HTML, []byte("<p><b>hello</b></p>")),
+			transfer.Bytes(transfer.Text, []byte("hello")),
+		)))
+		tt.Key(ui.Cmd, ui.KeyV)
+
+		ps := allParas(doc.Text())
+		if len(ps) != 2 || ps[0].Style.Row != HeaderRow || ps[1].Style.Row != BodyRow {
+			t.Fatalf("paragraphs after single-para HTML paste: len=%d styles=[%v,%v] text=%q", len(ps), ps[0].Style.Row, ps[len(ps)-1].Style.Row, doc.Text().String())
+		}
+		if cells := tableCells(doc.Text()); len(cells) != 2 || len(cells[0]) != 2 || cells[0][0] != "hello" || cells[0][1] != "b" {
+			t.Fatalf("cells after single-para HTML paste = %q, want [[hello b] [1 2]]", cells)
+		}
+	})
+
+	t.Run("standalone Backspace still deletes empty paragraphs adjacent to table", func(t *testing.T) {
+		doc := NewDocument(TextOf(
+			para("Before."),
+			Paragraph{},
+			row(HeaderRow, "a\tb"),
+			row(BodyRow, "1\t2"),
+			Paragraph{},
+			para("After."),
+		))
+		tt := tableTester(t, doc, 600, 300)
+		defer tt.Close()
+
+		// Backspace in empty paragraph after table (between BodyRow and After.).
+		afterEmpty := doc.Text().paraStart(4)
+		doc.SetSelection(afterEmpty, afterEmpty)
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+		ps := allParas(doc.Text())
+		if len(ps) != 5 || ps[3].Style.Row != BodyRow || ps[4].Style.Row != NoRow || plainOf(ps[4]) != "After." {
+			t.Fatalf("after Backspace below table: len=%d text=%q", len(ps), doc.Text().String())
+		}
+
+		// Backspace at HeaderRow start deletes the empty paragraph between Before. and table.
+		headerStart := doc.Text().paraStart(2)
+		doc.SetSelection(headerStart, headerStart)
+		tt.Frame()
+		tt.Key(0, ui.KeyBackspace)
+		ps = allParas(doc.Text())
+		if len(ps) != 4 || ps[0].Style.Row != NoRow || plainOf(ps[0]) != "Before." || ps[1].Style.Row != HeaderRow || ps[2].Style.Row != BodyRow || ps[3].Style.Row != NoRow {
+			t.Fatalf("after Backspace above table: len=%d text=%q", len(ps), doc.Text().String())
+		}
+	})
+}

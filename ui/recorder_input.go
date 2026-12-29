@@ -29,7 +29,8 @@ func (e *engine) walkLabeled(s string, fn func(nodeID) bool) {
 		if n.flags&(flagHidden|flagExiting) != 0 && !e.runShown(id) {
 			return false
 		}
-		if x := e.ext[id]; x != nil && x.label == s || (n.kind == kindText || n.kind == kindRun) && e.texts[id] == s {
+		if x := e.ext[id]; x != nil && x.label == s || (n.kind == kindText || n.kind == kindRun) && e.texts[id] == s ||
+			n.kind == kindRun && x != nil && x.more.run != nil && x.more.run.spans && runSpansMatch(x.more.run.list, s) {
 			if fn(id) {
 				return true
 			}

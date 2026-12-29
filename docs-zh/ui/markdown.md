@@ -239,9 +239,11 @@ opts.OnTask = func(line int, checked bool) {
 ```go
 opts.Code = map[string]func(*markdown.CodeBlockView){
 	"mermaid": func(b *markdown.CodeBlockView) {
-		ui.Show(b.Open, func() {
-			markdown.DefaultCodeBlock(b) // still streaming
-		}, func() {
+		ui.Dynamic(func() {
+			if b.Open() {
+				markdown.DefaultCodeBlock(b) // still streaming
+				return
+			}
 			ui.Image(renderDiagram(b.Code()))
 		})
 	},
@@ -254,6 +256,8 @@ opts.CodeBlock = func(b *markdown.CodeBlockView) {
 	})
 }
 ```
+
+直接在钩子中或在 `ui.Show` 的分支中调用时，`b.Code()` 和 `b.Open()` 只读取一次，开发构建会[报告](views.md)这样的读取：在流式传入期间出现的代码块会一直停留在当时的样子。
 
 代码以四列宽的制表符缩进，与编辑器一致；钩子可在生成代码块之前设置 `b.TabSize`，使用其他制表位，例如以两列缩进的语言：
 

@@ -170,7 +170,6 @@ func TestWriteDeltasGitHub(t *testing.T) {
 						pageNumber-- // ResolveFeed already read the first page.
 					}
 					if r.URL.Path != "/repos/me/app/releases" || r.URL.Query().Get("per_page") != "100" || r.URL.Query().Get("page") != fmt.Sprint(pageNumber) || pageNumber > len(tc.pages) {
-						reqMu.Unlock()
 						t.Errorf("unexpected API request: %s", r.URL)
 						return nil, fmt.Errorf("unexpected API request: %s", r.URL)
 					}
@@ -202,11 +201,9 @@ func TestWriteDeltasGitHub(t *testing.T) {
 				case r.URL.Path == "/me/app/releases/download/v1.0.0/app.tar.gz":
 					body = archives[1]
 				default:
-					reqMu.Unlock()
 					t.Errorf("unexpected request: %s", r.URL)
 					return nil, fmt.Errorf("unexpected request: %s", r.URL)
 				}
-				reqMu.Unlock()
 				return &http.Response{
 					StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status)),
 					Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header), Request: r,

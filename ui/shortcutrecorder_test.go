@@ -357,6 +357,9 @@ func TestKeyShortcutText(t *testing.T) {
 	if got, err := ParseKeyShortcut("CmdOrCtrl+Shift+P"); err != nil || got != (KeyShortcut{Mods: Cmd | Shift, Key: KeyP}) {
 		t.Errorf("CmdOrCtrl+Shift+P reads %v, %v", got, err)
 	}
+	if got, err := ParseKeyShortcut("CmdOrCtrl+Comma"); err != nil || got != (KeyShortcut{Mods: Cmd, Key: KeyComma}) {
+		t.Errorf("CmdOrCtrl+Comma reads %v, %v", got, err)
+	}
 	if got := (KeyShortcut{Mods: Super | Shift, Key: KeyK}).Accelerator(); got != "Super+Shift+K" {
 		t.Errorf("Super+Shift+K writes %q", got)
 	}

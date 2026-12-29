@@ -319,3 +319,99 @@ func TestTouchDragRowMenu(t *testing.T) {
 		t.Errorf("held and let go: menu %v", m)
 	}
 }
+
+// A finger that moves on a source without holding it drags nothing,
+// however slowly it goes and whatever else is there: what scrolls or
+// follows a finger around the source gets it. Nor does the next press
+// drag what that finger left.
+func TestTouchDragNeedsLongPress(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		click, menu, pager bool
+		to                 Point // where the finger goes, for each DIP
+	}{
+		{name: "a row", to: Point{0, -1}},
+		{name: "a row that clicks", click: true, to: Point{0, -1}},
+		{name: "a row holding something with a menu", click: true, menu: true, to: Point{0, -1}},
+		{name: "a row in a pager", pager: true, to: Point{-1, 0}},
+		{name: "a row that clicks in a pager", click: true, pager: true, to: Point{-1, 0}},
+	} {
+		for _, step := range []float32{2, 5, 12, 30} {
+			drags, paged := 0, 0
+			var sv Element
+			tt := NewTester(func() {
+				sv = ScrollView().Style(style.Width(style.Fill), style.Height(style.Fill)).Children(func() {
+					pages := Column()
+					if c.pager {
+						pages.DragAxis(style.Horizontal).OnPointer(func(ev PointerEvent) {
+							if ev.Kind == PointerMove {
+								paged++
+							}
+						})
+					}
+					pages.Children(func() {
+						for i := range 30 {
+							row := Box().Style(style.Height(50), style.NoShrink(true), style.Width(style.Fill)).Drag(i).
+								OnDragging(func(on bool) {
+									if on {
+										drags++
+									}
+								})
+							if c.click {
+								row.OnClick(func() {})
+							}
+							if c.menu {
+								row.Children(func() {
+									Box().Style(style.Width(style.Fill), style.Height(style.Fill)).
+										ContextMenu(func(m *Menu) { m.Item("Delete") })
+								})
+							}
+						}
+					})
+				})
+			}, 200, 400)
+			tt.e.enableTouch()
+			tt.Frame()
+			// Past the press delay, short of the long press.
+			tt.FingerDown(Point{150, 175})
+			tt.Advance(150 * time.Millisecond)
+			for d := step; d <= 60; d += step {
+				tt.FingerMove(Point{150 + c.to.X*d, 175 + c.to.Y*d})
+			}
+			tt.FingerUp(Point{150 + c.to.X*60, 175 + c.to.Y*60})
+			if y, _ := scrollOf(tt, sv); drags != 0 || c.pager == (paged == 0) || c.pager == (y != 0) {
+				t.Errorf("%s, %v DIPs a move: dragged %d times, paged %d times, scrolled to %v", c.name, step, drags, paged, y)
+			}
+			tt.Advance(2 * time.Second)
+			drags = 0
+			tt.FingerDown(Point{100, 325})
+			tt.FingerUp(Point{100, 325})
+			tt.MoveTo(Point{20, 20})
+			if drags != 0 {
+				t.Errorf("%s, %v DIPs a move: a tap after it dragged %d times", c.name, step, drags)
+			}
+			tt.Close()
+		}
+	}
+}
+
+// The system taking the finger, as for a call, ends what it drags, which
+// drops nowhere.
+func TestTouchCancelEndsDrag(t *testing.T) {
+	clicks := 0
+	var dropped []int
+	tt, _ := dragRows(&clicks, &dropped)
+	tt.e.enableTouch()
+	tt.Frame()
+	tt.FingerDown(Point{100, 175})
+	tt.Advance(600 * time.Millisecond)
+	tt.FingerMove(Point{100, 300})
+	tt.FingerMove(Point{100, 425})
+	if !dragging(tt) {
+		t.Fatal("a row held then moved did not drag")
+	}
+	tt.FingerCancel()
+	if dragging(tt) || len(dropped) != 0 || clicks != 0 {
+		t.Errorf("the finger taken: dragging %v, dropped %v, %d clicks", dragging(tt), dropped, clicks)
+	}
+}

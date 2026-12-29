@@ -636,7 +636,7 @@ func (ed *editor) sync() {
 			ed.gesture.others[i] = mapSel(ed.gesture.others[i], cs)
 		}
 		for i := range ed.find.scope {
-			ed.find.scope[i] = mapSel(ed.find.scope[i], cs)
+			ed.find.scope[i] = mapScope(ed.find.scope[i], cs)
 		}
 		for i := range ed.folds {
 			f := &ed.folds[i]
@@ -685,6 +685,36 @@ func mapSel(s sel, cs []change) sel {
 	}
 	start, end := mapOffset(s.start(), cs, biasRight), mapOffset(s.end(), cs, biasLeft)
 	end = max(start, end)
+	if s.head < s.anchor {
+		s.head, s.anchor = start, end
+	} else {
+		s.anchor, s.head = start, end
+	}
+	return s
+}
+
+// mapScope moves a FindInSelection scope through changes: like mapSel it
+// excludes pure insertions at its edges and collapses when an edit extends
+// past it, while keeping a non-empty replacement starting at s.start() and
+// staying within [s.start(), s.end()] inside the scope.
+func mapScope(s sel, cs []change) sel {
+	if s.empty() {
+		return mapSel(s, cs)
+	}
+	a, b := s.start(), s.end()
+	start := mapOffset(a, cs, biasRight)
+	i, _ := slices.BinarySearchFunc(cs, a, func(c change, o int) int {
+		if c.oldStart <= o {
+			return -1
+		}
+		return 1
+	})
+	if i > 0 {
+		if c := cs[i-1]; !c.loaded && c.oldStart == a && c.oldEnd > a && c.oldEnd <= b {
+			start = c.newStart
+		}
+	}
+	end := max(start, mapOffset(b, cs, biasLeft))
 	if s.head < s.anchor {
 		s.head, s.anchor = start, end
 	} else {

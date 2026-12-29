@@ -571,10 +571,6 @@ func (ed *editor) paste(matchStyle bool) {
 	if spans, _, plain, ok := keepCells(d.text, a, z, ""); ok {
 		// Into a table: the cells' text goes and the cells stay, and what's
 		// pasted in a row is the text of its cell.
-		if st := d.text.ParagraphStyleAt(a); st.Row != NoRow && !plain {
-			t = cellOf(t, st)
-		}
-		caret := a + t.Len()
 		d.edit(false, func(e *Edit) {
 			for k := len(spans) - 1; k >= 0; k-- {
 				e.ReplaceString(spans[k][0], spans[k][1], "", Attributes{})
@@ -582,7 +578,12 @@ func (ed *editor) paste(matchStyle bool) {
 			if plain {
 				unrow(e, a)
 			}
-			e.Replace(a, a, t)
+			ins := t
+			if st := e.Text().ParagraphStyleAt(a); st.Row != NoRow {
+				ins = cellOf(t, st)
+			}
+			caret := a + ins.Len()
+			e.Replace(a, a, ins)
 			d.anchor, d.caret = caret, caret
 		})
 	} else {

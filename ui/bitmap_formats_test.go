@@ -30,6 +30,49 @@ func TestDecodeBitmapOfWebPAndBMP(t *testing.T) {
 	}
 }
 
+// TestDecodeBitmapOfWebPColors decodes WebPs with losses, without and with
+// transparency, in the colors Google's dwebp gives them: their planes go
+// from 16 to 235, not from 0 to 255 as those of a JPEG.
+func TestDecodeBitmapOfWebPColors(t *testing.T) {
+	// White, black, red, blue, gray and green, 16×16 each (cwebp -q 90),
+	// the second at half their opacity.
+	const opaque = "UklGRnYAAABXRUJQVlA4IGoAAACQBQCdASpgABAAPi0Sh0KhoQ1SAAwBYliBigAqN8QvgH4AfsB/VecM0C7AfsBnfYsl8bLaAAD+/3yc35DveT+f//2dxIuY1//+TYAX9vM3DMmZTAsyQvVF+pyLDWdua18Koryldi1zLAAA"
+	const half = "UklGRpYAAABXRUJQVlA4WAoAAAAQAAAAXwAADwAAQUxQSAUAAAABKGBEBABWUDggagAAAJAFAJ0BKmAAEAA+LRKHQqGhDVIADAFiWIGKACo3xC+AfgB+wH9V5wzQLsB+wGd9iyXxstoAAP7/fJzfkO95P5///Z3Ei5jX//5NgBf28zcMyZlMCzJC9UX6nIsNZ25rXwqivKV2LXMsAAA="
+	want := [][3]int{{255, 255, 255}, {0, 0, 0}, {255, 0, 0}, {0, 0, 255}, {128, 128, 128}, {0, 161, 0}}
+	for _, c := range []struct {
+		file  string
+		alpha int
+	}{{opaque, 255}, {half, 128}} {
+		data, err := base64.StdEncoding.DecodeString(c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(b *Bitmap, err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, rgb := range want {
+				// The middle of each square.
+				x, y := (2*i+1)*b.w/12, b.h/2
+				px := b.img.Pix[(y*b.w+x)*4:][:4]
+				for k, v := range rgb {
+					v = v * c.alpha / 255 // premultiplied
+					if d := int(px[k]) - v; d < -3 || d > 3 {
+						t.Errorf("%d×%d, alpha %d, color %d: %v, want about %v", b.w, b.h, c.alpha, i, px, rgb)
+						break
+					}
+				}
+				if int(px[3]) != c.alpha {
+					t.Errorf("color %d: alpha %d, want %d", i, px[3], c.alpha)
+				}
+			}
+		}
+		check(DecodeBitmap(data))
+		check(DecodeBitmapScaled(data, 48))
+	}
+}
+
 // TestImageRegion draws parts of a sheet of four: as they are, flipped,
 // and tinted, and the whole sheet for an empty part; nothing of the parts
 // around the one drawn shows at its edges.
