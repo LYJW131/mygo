@@ -119,8 +119,8 @@ func (s *surface) on(target js.Value, event string, passive bool, fn func(e js.V
 	})
 	s.funcs = append(s.funcs, f)
 	target.Call("addEventListener", event, f, map[string]any{"passive": passive})
-	// Listeners on window and document go with the surface.
-	if target.Equal(js.Global()) || target.Equal(js.Global().Get("document")) {
+	// Listeners on window, document and visualViewport go with the surface.
+	if target.Equal(js.Global()) || target.Equal(js.Global().Get("document")) || target.Equal(js.Global().Get("visualViewport")) {
 		s.global = append(s.global, listener{target, event, f})
 	}
 }
@@ -162,6 +162,7 @@ func (s *surface) listen() {
 			s.RequestFrame()
 		}
 	})
+	s.followVisible()
 	s.on(js.Global().Get("document"), "visibilitychange", true, func(js.Value) {
 		if s.Occluded() {
 			s.send(platform.SurfaceEvent{Kind: platform.SurfaceHidden})
@@ -968,6 +969,46 @@ var codes = map[string]platform.Key{
 	"Minus": platform.KeyMinus, "Equal": platform.KeyEqual, "Comma": platform.KeyComma, "Period": platform.KeyPeriod,
 	"Slash": platform.KeySlash, "Semicolon": platform.KeySemicolon, "Quote": platform.KeyQuote, "BracketLeft": platform.KeyBracketLeft,
 	"BracketRight": platform.KeyBracketRight, "Backslash": platform.KeyBackslash, "Backquote": platform.KeyBackquote, "Space": platform.KeySpace,
+}
+
+// followVisible keeps a window that fills the page in the part of it that
+// shows, over a phone's keyboard: Safari on iPhones, which does not know
+// interactive-widget, leaves the page as high as it was, under the
+// keyboard, and moves what shows of it to the caret.
+func (s *surface) followVisible() {
+	v := js.Global().Get("visualViewport")
+	if s.w.embedded || !v.Truthy() {
+		return
+	}
+	var lastHeight string
+	fit := func(js.Value) {
+		page := js.Global().Get("document").Get("documentElement").Get("clientHeight").Float()
+		top, height := visiblePart(page, v.Get("offsetTop").Float(), v.Get("height").Float(), v.Get("scale").Float())
+		style := s.w.el.Get("style")
+		style.Set("top", top)
+		style.Set("height", height)
+		if height != lastHeight {
+			lastHeight = height
+			if s.w.visible && s.measure() {
+				s.RequestFrame()
+			}
+		}
+	}
+	fit(js.Undefined()) // the keyboard may be up already
+	s.on(v, "resize", true, fit)
+	s.on(v, "scroll", true, fit)
+}
+
+// visiblePart returns the CSS top and height of a window filling a page, of
+// which height from offsetTop on shows, at scale. They are empty, for all
+// of the page, unless something covers it. A page made larger with two
+// fingers shows a part of itself too, which windows do not follow.
+func visiblePart(page, offsetTop, height, scale float64) (string, string) {
+	// The page's height is rounded, that of what shows is not.
+	if scale != 1 || height <= 0 || page-height < 1 {
+		return "", ""
+	}
+	return ftoa(offsetTop) + "px", ftoa(height) + "px"
 }
 
 // focus gives the window the keyboard: its textarea.

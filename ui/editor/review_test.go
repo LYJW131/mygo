@@ -357,6 +357,26 @@ func TestReviewLineCommands(t *testing.T) {
 	ct.want("\n|é ")
 }
 
+// Blank lines join without a space of their own: none at the start of the
+// line, nor after an opening bracket, and one between words.
+func TestJoinBlankLines(t *testing.T) {
+	for in, want := range map[string]string{
+		"|\nfoo":            "foo",
+		"  |\n\tfoo":        "foo",
+		"[\n\nfoo\nbar]":    "foo bar",
+		"[f(\n\nx\n\n)]":    "f(x)",
+		"[a\n\n  \nb]":      "a b",
+		"[a\nb]":            "a b",
+		"[// a\n// b]\nend": "// a b\nend",
+	} {
+		ct := newEditorTest(t, "go", in)
+		ct.run(JoinLines)
+		if got := ct.st.Buffer.String(); got != want {
+			t.Errorf("joining %q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
 // Carets in one word, or in a word with a selection, convert its case
 // once, as one selection.
 func TestReviewCaseOverlap(t *testing.T) {
@@ -556,6 +576,41 @@ func TestReviewCompletionCaretMoved(t *testing.T) {
 		if got := ct.show(); got != c.want {
 			t.Errorf("%s: Enter gives %q, want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestCompletionBackspace(t *testing.T) {
+	ct := newEditorTest(t, "", "|")
+	ct.st.OnCompletion = func(r CompletionRequest) {
+		ct.st.ShowCompletions(r.Offset-len(r.Prefix), []Completion{{Label: "const"}, {Label: "class"}})
+	}
+	ct.tt.Frame()
+	ct.typ("cons")
+	if !ct.tt.HasExactText("const") || ct.tt.HasExactText("class") {
+		t.Fatal("expected only const for cons")
+	}
+	for range 3 {
+		ct.key(0, ui.KeyBackspace)
+	}
+	if !ct.tt.HasExactText("class") {
+		t.Error("backspacing to c did not bring back class")
+	}
+	ct.key(0, ui.KeyBackspace)
+	if ct.st.ed.complete.open() {
+		t.Error("deleting the word left the list open")
+	}
+	ct.key(0, ui.KeyEnter)
+	ct.want("\n|")
+
+	// The list opened by a dot is still useful back at the dot.
+	ct.typ("obj.c")
+	ct.key(0, ui.KeyBackspace)
+	if !ct.tt.HasExactText("const") {
+		t.Error("backspacing to the dot closed the list")
+	}
+	ct.key(0, ui.KeyBackspace)
+	if ct.tt.HasExactText("const") {
+		t.Error("deleting the dot left the list open")
 	}
 }
 

@@ -638,7 +638,14 @@ type accessNode struct {
 // implementSurfaceAccess makes MyGoWidget's first accessible child the
 // first element of the surface's content: loadSurface calls it as it
 // registers the type, before its class exists.
+//
+// GtkAccessibleInterface's get_first_accessible_child came in GTK 4.10:
+// before, the interface structure is shorter, and writing past it would
+// corrupt memory.
 func implementSurfaceAccess(t ptr) {
+	if gtkMinor < 10 {
+		return
+	}
 	mustBind(libGObject, &gTypeAddInterfaceStatic, "g_type_add_interface_static")
 	mustBind(libGTK, &gtkAccessibleGetType, "gtk_accessible_get_type")
 	cbSurfaceAccessInit = purego.NewCallback(func(iface, data ptr) {
@@ -705,7 +712,12 @@ func (s *surface) accessFirst() *accessNode {
 }
 
 // loadAccess binds what the elements need and registers their types.
+// GtkAccessibleText came in GTK 4.14, and the elements need it: before,
+// access stays off (accessReady false) and no types are registered.
 func loadAccess() {
+	if gtkMinor < 14 {
+		return
+	}
 	t, o, g := libGTK, libGObject, libGLib
 	ok := true
 	for _, b := range []struct {

@@ -93,7 +93,7 @@ var diffLayoutMask = [sa.MaskWords]uint64{
 		1<<(sa.UAttach-64) | 1<<(sa.UOverflow-64) | 1<<(sa.USnapAlign-64) | 1<<(sa.USnapAlignX-64) | 1<<(sa.USnapAlignY-64) |
 		1<<(sa.UBorderWidth-64) |
 		1<<(sa.UBordersTop-64) | 1<<(sa.UBordersRight-64) | 1<<(sa.UBordersBottom-64) | 1<<(sa.UBordersLeft-64) | 1<<(sa.UBordersFlags-64),
-	2: 1<<(sa.UCollapse-128) | 1<<(sa.UAutoFlow-128) | 1<<(sa.UOrder-128),
+	2: 1<<(sa.UCollapse-128) | 1<<(sa.UAutoFlow-128) | 1<<(sa.UNaturalRatio-128) | 1<<(sa.UOrder-128),
 }
 
 var diffTextLayoutMask = [sa.MaskWords]uint64{
@@ -609,6 +609,16 @@ func (e *engine) compose(base, app uint32, f, d float32) uint32 {
 	}
 	if m.MaxHeight != 0 && s.has(sa.UHeight) && s.Height != style.Auto && !s.Height.IsIntrinsic() {
 		sa.Unset(m.p(), sa.UMaxHeight)
+	}
+	if m.natural && m.Width > 0 && m.Height > 0 && !s.has(sa.UWidth) && !s.has(sa.UHeight) && !s.has(sa.UAspectRatio) &&
+		(s.has(sa.UMinWidth) || s.has(sa.UMaxWidth) || s.has(sa.UMinHeight) || s.has(sa.UMaxHeight)) {
+		// A picture at its own size that the app bounds keeps its shape
+		// within the bounds, as CSS's replaced elements (CSS 2 §10.4):
+		// as wide as it is, within MinWidth and MaxWidth and its height's
+		// bounds through its ratio, as high as its width makes it.
+		w, _ := m.Width.Resolve(inf)
+		h, _ := m.Height.Resolve(inf)
+		m.AspectRatio, m.Height, m.naturalRatio = w/h, 0, true
 	}
 	if m.NoShrink && (s.has(sa.UMinWidth) || s.has(sa.UShrink)) {
 		// And its NoShrink to a least width the app sets, as a

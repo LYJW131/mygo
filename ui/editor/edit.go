@@ -85,6 +85,20 @@ func (ed *editor) applyEnds(edits []Edit, ends func(lineEnds) []string, kind edi
 	if after != nil {
 		sels = after(move)
 	}
+	if cc := &ed.complete; kind == editDeleting && cc.open() {
+		// Check the deletion before sync moves the start of the prefix.
+		for _, c := range changes {
+			if c.oldStart >= cc.caret || c.oldEnd < cc.caret {
+				continue
+			}
+			if c.oldStart < cc.at || c.oldStart == cc.at && !cc.emptyOK {
+				cc.close()
+			} else {
+				cc.filter(ed.slice(cc.at, c.oldStart))
+			}
+			break
+		}
+	}
 	ed.sync()
 	if sels != nil {
 		// Placed in the text the edit made, and moved through the edits

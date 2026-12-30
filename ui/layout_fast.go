@@ -177,7 +177,9 @@ func (t *styleTable) updateMeta(slot uint32) {
 	} else if s.Height.IsIntrinsic() {
 		f |= lmIntrinsicH
 	}
-	if s.MinWidth != 0 || s.MaxWidth != 0 {
+	if s.MinWidth != 0 || s.MaxWidth != 0 || s.AspectRatio > 0 && (s.MinHeight != 0 || s.MaxHeight != 0) {
+		// The heights' bounds bound the width through the ratio
+		// (ratioWidthBounds).
 		f |= lmHasMinMaxW
 	} else if f&lmFixedW != 0 && w < l+r {
 		w = l + r
@@ -1078,7 +1080,7 @@ func (e *engine) streamColumn(id nodeID, m *layMeta, align style.Alignment, cw, 
 				w = e.clampWFor(c, cs, v, cw)
 				wIndep = noIntMinMax && (cm.flags&lmFixedW != 0 || prevWI)
 			} else if al == style.Stretch && cw < inf && cm.flags&lmIntrinsicW == 0 && !e.isIcon(c) {
-				w, wIndep = e.clampWFor(c, cs, cw-ml-mr, cw), prevWI && noIntMinMax
+				w, wIndep = e.clampWFor(c, cs, cs.ratioClampW(cw-ml-mr, cw), cw), prevWI && noIntMinMax
 			} else {
 				w = e.fitWidthIn(c, cw-ml-mr, cw, inf)
 			}

@@ -1118,6 +1118,9 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
         if (n != null) {
             val label = if (n.role == 9L) n.value.ifEmpty { n.label } else n.label
             if (label.isNotEmpty()) e.text.add(label)
+            if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && n.setSize > 0L) {
+                e.itemCount = n.setSize.toInt()
+            }
         }
         e.setSource(surface, id)
         (surface.parent as? android.view.ViewGroup)?.requestSendAccessibilityEvent(surface, e)
@@ -1127,23 +1130,43 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
     private inner class Provider : AccessibilityNodeProvider() {
         override fun createAccessibilityNodeInfo(virtualId: Int): AccessibilityNodeInfo? {
             val nodes = tree()
+            val byId = HashMap<Int, Node>(nodes.size)
+            for (item in nodes) byId[item.id.toInt()] = item
             if (virtualId == View.NO_ID) {
                 val info = AccessibilityNodeInfo.obtain(surface)
                 surface.onInitializeAccessibilityNodeInfo(info)
-                for (n in nodes) info.addChild(surface, n.id.toInt())
+                for (item in nodes) {
+                    val parentId = item.parent.toInt()
+                    if (parentId == 0 || !byId.containsKey(parentId)) {
+                        info.addChild(surface, item.id.toInt())
+                    }
+                }
                 return info
             }
-            val n = nodes.firstOrNull { it.id.toInt() == virtualId } ?: return null
+            val n = byId[virtualId] ?: return null
             val info = AccessibilityNodeInfo.obtain(surface, virtualId)
             // What Android added after the minimum SDK (state descriptions
             // in 30, tooltips and headings in 28) goes through androidx,
             // which keeps it in the node's extras before, where TalkBack
             // reads it: the setters themselves would throw NoSuchMethodError.
             val compat = AccessibilityNodeInfoCompat.wrap(info)
-            info.setParent(surface)
+            val parentId = n.parent.toInt()
+            val parentNode = if (parentId != 0) byId[parentId] else null
+            if (parentNode != null) {
+                info.setParent(surface, parentId)
+            } else {
+                info.setParent(surface)
+            }
+            val children = nodes.filter { it.parent == n.id }
+            for (child in children) {
+                info.addChild(surface, child.id.toInt())
+            }
+            val structural = n.isContainer && children.isNotEmpty()
             info.packageName = context.packageName
             info.className = n.className
-            if (n.role == 9L) {
+            if (structural) {
+                info.contentDescription = n.label.ifEmpty { null }
+            } else if (n.role == 9L) {
                 // A text field: its text, under its name's hint, as EditText.
                 info.isEditable = true
                 info.text = n.value.ifEmpty { null }
@@ -1170,26 +1193,59 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             info.isSelected = n.isSelected
             compat.isHeading = n.role == 43L
             info.isVisibleToUser = n.states and 1024 == 0L && !parentBox.isEmpty
-            val focusable = n.states and 1 != 0L
-            info.isFocusable = focusable
-            info.isFocused = inputFocus == virtualId
-            compat.isScreenReaderFocusable = true
-            info.isAccessibilityFocused = accessFocus == virtualId
-            info.addAction(
-                if (accessFocus == virtualId) AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
-                else AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS,
-            )
-            if (focusable && n.actions and 2 != 0L && inputFocus != virtualId) {
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_FOCUS)
+            info.isScrollable = n.isScrollable
+            n.collectionInfo(children)?.let { c ->
+                compat.setCollectionInfo(
+                    AccessibilityNodeInfoCompat.CollectionInfoCompat.obtain(
+                        c.rowCount, c.columnCount, c.hierarchical, c.selectionMode,
+                    ),
+                )
             }
-            if (n.actions and 1 != 0L) {
-                info.isClickable = true
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+            n.collectionItemInfo(parentNode)?.let { item ->
+                compat.setCollectionItemInfo(
+                    AccessibilityNodeInfoCompat.CollectionItemInfoCompat.obtain(
+                        item.rowIndex, item.rowSpan, item.columnIndex, item.columnSpan, item.heading, item.selected,
+                    ),
+                )
             }
-            if (n.actions and 4 != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
-            if (n.actions and 8 != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
-            if (n.actions and 32 != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN)
-            if (n.actions and 64 != 0L) {
+            if (structural) {
+                info.isFocusable = false
+                info.isFocused = false
+                compat.isScreenReaderFocusable = false
+            } else {
+                val focusable = n.states and 1 != 0L
+                info.isFocusable = focusable
+                info.isFocused = inputFocus == virtualId
+                compat.isScreenReaderFocusable = true
+                info.isAccessibilityFocused = accessFocus == virtualId
+                info.addAction(
+                    if (accessFocus == virtualId) AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
+                    else AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS,
+                )
+                if (focusable && n.actions and Node.FLAG_FOCUS != 0L && inputFocus != virtualId) {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_FOCUS)
+                }
+                if (n.actions and Node.FLAG_PRESS != 0L) {
+                    info.isClickable = true
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+                }
+                if (n.actions and Node.FLAG_LONG_PRESS != 0L) {
+                    info.isLongClickable = true
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK)
+                }
+            }
+            if (n.actions and (Node.FLAG_INCREMENT or Node.FLAG_SCROLL_DOWN or Node.FLAG_SCROLL_RIGHT) != 0L) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+            }
+            if (n.actions and (Node.FLAG_DECREMENT or Node.FLAG_SCROLL_UP or Node.FLAG_SCROLL_LEFT) != 0L) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+            }
+            if (n.actions and Node.FLAG_SCROLL_UP != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_UP)
+            if (n.actions and Node.FLAG_SCROLL_DOWN != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_DOWN)
+            if (n.actions and Node.FLAG_SCROLL_LEFT != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT)
+            if (n.actions and Node.FLAG_SCROLL_RIGHT != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT)
+            if (n.actions and Node.FLAG_SCROLL_INTO_VIEW != 0L) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN)
+            if (n.actions and Node.FLAG_EXPAND != 0L) {
                 info.addAction(
                     if (n.states and 32 != 0L) AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE
                     else AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND,
@@ -1231,12 +1287,15 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
                     return true
                 }
             }
-            val name = Node.actionName(action) ?: return false
             val node = tree().firstOrNull { it.id.toInt() == virtualId } ?: return false
-            if (action == AccessibilityNodeInfo.ACTION_CLICK && (node.states and 2L != 0L || node.actions and 1L == 0L)) {
+            val name = node.actionName(action) ?: return false
+            if (action == AccessibilityNodeInfo.ACTION_CLICK && (node.states and 2L != 0L || node.actions and Node.FLAG_PRESS == 0L)) {
                 return false
             }
-            if (action == AccessibilityNodeInfo.ACTION_FOCUS && (node.states and 1L == 0L || node.actions and 2L == 0L)) {
+            if (action == AccessibilityNodeInfo.ACTION_LONG_CLICK && (node.states and 2L != 0L || node.actions and Node.FLAG_LONG_PRESS == 0L)) {
+                return false
+            }
+            if (action == AccessibilityNodeInfo.ACTION_FOCUS && (node.states and 1L == 0L || node.actions and Node.FLAG_FOCUS == 0L)) {
                 return false
             }
             val r = Go.ask(Event.accessibilityAction(wid, virtualId.toLong(), name)) ?: return false
@@ -1244,12 +1303,16 @@ class SurfaceWindow(context: Context, id: Long) : HostWindow(context, id) {
             if (handled) {
                 when (action) {
                     AccessibilityNodeInfo.ACTION_CLICK -> sendVirtual(virtualId, AccessibilityEvent.TYPE_VIEW_CLICKED)
+                    AccessibilityNodeInfo.ACTION_LONG_CLICK -> sendVirtual(virtualId, AccessibilityEvent.TYPE_VIEW_LONG_CLICKED)
                     AccessibilityNodeInfo.ACTION_FOCUS -> {
                         surface.requestFocus()
                         if (inputFocus != virtualId) {
                             inputFocus = virtualId
                             sendVirtual(virtualId, AccessibilityEvent.TYPE_VIEW_FOCUSED)
                         }
+                    }
+                    else -> if (name == "scrollUp" || name == "scrollDown" || name == "scrollLeft" || name == "scrollRight") {
+                        sendVirtual(virtualId, AccessibilityEvent.TYPE_VIEW_SCROLLED)
                     }
                 }
             }
@@ -1294,13 +1357,55 @@ internal inline fun notifyAccessibilityContentChanged(
     send(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED, AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE)
 }
 
+internal data class CollectionSpec(
+    val rowCount: Int,
+    val columnCount: Int,
+    val hierarchical: Boolean,
+    val selectionMode: Int,
+)
+
+internal data class CollectionItemSpec(
+    val rowIndex: Int,
+    val rowSpan: Int,
+    val columnIndex: Int,
+    val columnSpan: Int,
+    val heading: Boolean,
+    val selected: Boolean,
+)
+
 /** An element of native UI, as Go encodes it (AccessibilityTree). */
 class Node(
     val id: Long, val parent: Long, val role: Long, val label: String, val value: String, val hint: String,
     val x: Double, val y: Double, val w: Double, val h: Double,
     val vx: Double, val vy: Double, val vw: Double, val vh: Double,
     val states: Long, val actions: Long, val order: Long = 0L,
+    val posInSet: Long = 0L, val setSize: Long = 0L,
 ) {
+    val isScrollable: Boolean
+        get() = actions and FLAG_SCROLL_ANY != 0L
+
+    val isContainer: Boolean
+        get() = when (role) {
+            11L, 12L, 17L, 21L, 25L, 38L, 39L, 53L, 54L -> true
+            else -> false
+        }
+
+    val isCollection: Boolean
+        get() = when (role) {
+            11L, 17L, 21L, 25L, 38L, 53L, 54L -> true
+            else -> false
+        }
+
+    val isCollectionItem: Boolean
+        get() = when (role) {
+            18L, 22L, 26L, 27L, 40L, 41L, 42L -> true
+            else -> false
+        }
+
+    private val isHorizontalOnlyScroll: Boolean
+        get() = actions and (FLAG_SCROLL_LEFT or FLAG_SCROLL_RIGHT) != 0L &&
+            actions and (FLAG_SCROLL_UP or FLAG_SCROLL_DOWN) == 0L
+
     val className: String
         get() = when (role) {
             1L -> "android.widget.TextView"
@@ -1312,6 +1417,9 @@ class Node(
             8L -> "android.widget.ProgressBar"
             9L -> "android.widget.EditText"
             10L -> "android.widget.ImageView"
+            11L -> "android.widget.ListView"
+            12L -> if (isHorizontalOnlyScroll) "android.widget.HorizontalScrollView" else "android.widget.ScrollView"
+            21L, 53L, 54L -> "android.widget.GridView"
             else -> "android.view.View"
         }
 
@@ -1331,17 +1439,100 @@ class Node(
     val isSelected: Boolean
         get() = states and 16L != 0L || (!isCheckable && states and 4L != 0L)
 
+    internal fun collectionInfo(children: List<Node>): CollectionSpec? {
+        if (!isCollection) return null
+        val count = when {
+            setSize > 0L -> setSize.toInt()
+            else -> children.firstOrNull { it.setSize > 0L }?.setSize?.toInt()
+                ?: children.count { it.isCollectionItem }
+        }
+        if (count <= 0) return null
+        val horizontal = (role == 17L && states and STATE_VERTICAL == 0L) || states and STATE_HORIZONTAL != 0L
+        val selectionMode = when {
+            states and STATE_MULTISELECTABLE != 0L -> AccessibilityNodeInfoCompat.CollectionInfoCompat.SELECTION_MODE_MULTIPLE
+            states and STATE_SELECTABLE != 0L -> AccessibilityNodeInfoCompat.CollectionInfoCompat.SELECTION_MODE_SINGLE
+            else -> AccessibilityNodeInfoCompat.CollectionInfoCompat.SELECTION_MODE_NONE
+        }
+        return CollectionSpec(
+            rowCount = if (horizontal) 1 else count,
+            columnCount = if (horizontal) count else 1,
+            hierarchical = role == 25L || role == 54L,
+            selectionMode = selectionMode,
+        )
+    }
+
+    internal fun collectionItemInfo(parent: Node?): CollectionItemSpec? {
+        if (!isCollectionItem || posInSet <= 0L) return null
+        val index = (posInSet - 1L).toInt()
+        val horizontal = (role == 18L && (parent == null || parent.states and STATE_VERTICAL == 0L)) ||
+            (parent != null && parent.states and STATE_HORIZONTAL != 0L)
+        return CollectionItemSpec(
+            rowIndex = if (horizontal) 0 else index,
+            rowSpan = 1,
+            columnIndex = if (horizontal) index else 0,
+            columnSpan = 1,
+            heading = false,
+            selected = isSelected,
+        )
+    }
+
+    fun actionName(action: Int): String? = when (action) {
+        AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> when {
+            actions and FLAG_INCREMENT != 0L -> "increment"
+            actions and FLAG_SCROLL_DOWN != 0L -> "scrollDown"
+            actions and FLAG_SCROLL_RIGHT != 0L -> "scrollRight"
+            else -> null
+        }
+        AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> when {
+            actions and FLAG_DECREMENT != 0L -> "decrement"
+            actions and FLAG_SCROLL_UP != 0L -> "scrollUp"
+            actions and FLAG_SCROLL_LEFT != 0L -> "scrollLeft"
+            else -> null
+        }
+        else -> Companion.actionName(action)
+    }
+
     companion object {
+        // platform.AccessActions bit masks.
+        internal const val FLAG_PRESS = 1L
+        internal const val FLAG_FOCUS = 2L
+        internal const val FLAG_INCREMENT = 4L
+        internal const val FLAG_DECREMENT = 8L
+        internal const val FLAG_SET_VALUE = 16L
+        internal const val FLAG_SCROLL_INTO_VIEW = 32L
+        internal const val FLAG_EXPAND = 64L
+        internal const val FLAG_SCROLL_UP = 128L
+        internal const val FLAG_SCROLL_DOWN = 256L
+        internal const val FLAG_SCROLL_LEFT = 512L
+        internal const val FLAG_SCROLL_RIGHT = 1024L
+        internal const val FLAG_LONG_PRESS = 2048L
+        internal const val FLAG_SCROLL_ANY = FLAG_SCROLL_UP or FLAG_SCROLL_DOWN or FLAG_SCROLL_LEFT or FLAG_SCROLL_RIGHT
+
+        // platform.AccessStates bit masks used by collections.
+        internal const val STATE_SELECTABLE = 1L shl 9
+        internal const val STATE_MULTISELECTABLE = 1L shl 11
+        internal const val STATE_VERTICAL = 1L shl 18
+        internal const val STATE_HORIZONTAL = 1L shl 21
+
         // Android's AccessibilityNodeInfo action IDs, as constants so unit tests
         // can check the mapping without Android's framework stubs.
         internal const val ACTION_SHOW_ON_SCREEN_ID = 0x01020036
+        internal const val ACTION_SCROLL_UP_ID = 0x01020038
+        internal const val ACTION_SCROLL_LEFT_ID = 0x01020039
+        internal const val ACTION_SCROLL_DOWN_ID = 0x0102003a
+        internal const val ACTION_SCROLL_RIGHT_ID = 0x0102003b
 
         fun actionName(action: Int): String? = when (action) {
             AccessibilityNodeInfo.ACTION_CLICK -> "press"
+            AccessibilityNodeInfo.ACTION_LONG_CLICK -> "longPress"
             AccessibilityNodeInfo.ACTION_FOCUS -> "focus"
             AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> "increment"
             AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> "decrement"
             ACTION_SHOW_ON_SCREEN_ID -> "scrollIntoView"
+            ACTION_SCROLL_UP_ID -> "scrollUp"
+            ACTION_SCROLL_DOWN_ID -> "scrollDown"
+            ACTION_SCROLL_LEFT_ID -> "scrollLeft"
+            ACTION_SCROLL_RIGHT_ID -> "scrollRight"
             AccessibilityNodeInfo.ACTION_EXPAND -> "expand"
             AccessibilityNodeInfo.ACTION_COLLAPSE -> "collapse"
             else -> null
@@ -1349,8 +1540,13 @@ class Node(
 
         /** The frontmost visible node containing (x, y) in DIPs, or View.NO_ID (-1). */
         fun hitTest(nodes: List<Node>, x: Double, y: Double): Int {
+            val parents = HashSet<Long>()
+            for (n in nodes) {
+                if (n.parent != 0L) parents.add(n.parent)
+            }
             var best: Node? = null
             for (n in nodes) {
+                if (n.isContainer && n.id in parents) continue
                 if (n.states and 1024L != 0L) continue
                 if (n.vw <= 0.0 || n.vh <= 0.0) continue
                 if (x >= n.vx && x < n.vx + n.vw && y >= n.vy && y < n.vy + n.vh) {
@@ -1383,7 +1579,9 @@ class Node(
                 val actions = r.int()
                 r.int() // the level
                 val order = r.int()
-                val n = Node(id, parent, role, label, value, hint, x, y, w, h, vx, vy, vw, vh, states, actions, order)
+                val posInSet = r.int()
+                val setSize = r.int()
+                val n = Node(id, parent, role, label, value, hint, x, y, w, h, vx, vy, vw, vh, states, actions, order, posInSet, setSize)
                 // Groups without a name hold others, which TalkBack reads.
                 if (n.role == 0L && n.label.isEmpty() && n.value.isEmpty()) continue
                 out.add(n)

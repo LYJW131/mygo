@@ -11,14 +11,16 @@ Install [Go](https://go.dev/dl/) 1.27 or later. A project with a web
 frontend also needs [Bun](https://bun.sh), which runs its tools, and apps
 with web pages need the system's webview:
 
-- on Linux, GTK 4.14 or later and WebKitGTK 6.0, e.g.
-  `sudo apt install libwebkitgtk-6.0-4` on Debian and Ubuntu;
+- on Linux, GTK 4.6 or later and WebKitGTK 6.0, e.g.
+  `sudo apt install libwebkitgtk-6.0-4` on Debian 12+ and Ubuntu 22.04+
+  (on Ubuntu 22.04, enable `jammy-updates`; check availability for your
+  distribution and architecture);
 - on Windows 10, the
   [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/),
   which Windows 11 includes.
 
 Native UI needs nothing more: Go builds the app, and it runs on what the
-system has (GTK 4 on Linux, and Vulkan where a driver has it).
+system has (GTK 4.6 or later on Linux, and Vulkan where a driver has it).
 
 The `mygo` command line tool creates, runs and packages apps. It is a Go
 program, which Go runs without installing it:

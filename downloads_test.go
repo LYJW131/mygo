@@ -74,6 +74,7 @@ func TestDownloadEvents(t *testing.T) {
 // where the system takes the name. Windows wrote "export 10:30.csv" into a
 // stream of an empty file "export 10", and reported it as saved.
 func TestDownloadNames(t *testing.T) {
+	needsPages(t)
 	w, fw := testWindow(t, WindowOptions{})
 	defer App.SetPath(PathDownloads, "")
 	name := ""

@@ -222,6 +222,7 @@ func (ed *editor) joinLines() bool {
 		if to >= r.LineCount() {
 			continue
 		}
+		prev := "" // the last line joined that is not blank
 		for line := sp.from; line < to; line++ {
 			end := r.LineEnd(line)
 			next := r.Line(line + 1)
@@ -232,9 +233,13 @@ func (ed *editor) joinLines() bool {
 				rest = strings.TrimLeft(rest[len(comment):], " \t")
 			}
 			trail := len(text) - len(cur)
-			// No space before closing brackets, nor after opening ones.
+			if cur != "" {
+				prev = cur
+			}
+			// No space after blank lines alone, before closing brackets,
+			// nor after opening ones.
 			sep := " "
-			if rest == "" || strings.HasPrefix(rest, ")") || strings.HasPrefix(rest, "]") || strings.HasSuffix(cur, "(") || strings.HasSuffix(cur, "[") {
+			if prev == "" || rest == "" || strings.HasPrefix(rest, ")") || strings.HasPrefix(rest, "]") || strings.HasSuffix(prev, "(") || strings.HasSuffix(prev, "[") {
 				sep = ""
 			}
 			edits = append(edits, Edit{Start: end - trail, End: end + 1 + len(next) - len(rest), Text: sep})
@@ -634,10 +639,12 @@ func convertCase(s string, cmd Command) string {
 	case Lowercase:
 		return strings.ToLower(s)
 	case TitleCase:
-		prev := ' '
+		before, prev := ' ', ' '
 		return strings.Map(func(r rune) rune {
-			defer func() { prev = r }()
-			if !isWordRune(prev) {
+			defer func() { before, prev = prev, r }()
+			// An apostrophe inside a word, as in "don't", starts no other.
+			inside := (prev == '\'' || prev == '’') && isWordRune(before)
+			if !isWordRune(prev) && !inside {
 				return unicode.ToTitle(r)
 			}
 			return unicode.ToLower(r)

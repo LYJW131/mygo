@@ -18,6 +18,9 @@ func TestGTKAccessibleEnums(t *testing.T) {
 	if err := load(); err != nil {
 		t.Skip(err)
 	}
+	if gtkMinor < 14 {
+		t.Skipf("accessibility bridge requires GTK 4.14 or later (have 4.%d)", gtkMinor)
+	}
 	var classRef func(t ptr) ptr
 	var enumValue func(class ptr, v int32) *struct {
 		value      int32

@@ -219,7 +219,13 @@ type cstyle struct {
 
 	// AutoFlow controls grid auto-placement; Order sets flex/grid order.
 	AutoFlow style.GridFlow
-	Order    int16
+	// naturalRatio says Width is the size of an Image's picture, which the
+	// app's style does not size but bounds, and AspectRatio its shape: an
+	// automatic size, as CSS's of a replaced element, which MinHeight and
+	// MaxHeight bound through the ratio (ratioWidthBounds). Packed into the
+	// padding byte before Order so sizeof(cstyle) stays unchanged.
+	naturalRatio bool
+	Order        int16
 
 	// HitSlop is how far past its box the element takes the pointer, in DIPs.
 	HitSlop style.Edges
@@ -1352,7 +1358,7 @@ func styleDiff(a, b *cstyle) uint32 {
 		a.Right != b.Right || a.Bottom != b.Bottom || a.Overflow != b.Overflow ||
 		a.BorderWidth != b.BorderWidth || a.Collapse != b.Collapse ||
 		a.Reverse != b.Reverse || a.Margin != b.Margin || a.WrapReverse != b.WrapReverse ||
-		a.AspectRatio != b.AspectRatio || a.Start != b.Start || a.End != b.End || a.Attach != b.Attach ||
+		a.AspectRatio != b.AspectRatio || a.naturalRatio != b.naturalRatio || a.Start != b.Start || a.End != b.End || a.Attach != b.Attach ||
 		a.Borders != b.Borders || a.SnapAlign != b.SnapAlign ||
 		a.SnapAlignX != b.SnapAlignX || a.SnapAlignY != b.SnapAlignY {
 		d |= dirtyLayout | dirtyPaint

@@ -77,6 +77,11 @@ type window struct {
 	// clip is the box a web view under a surface is in, which cuts it to
 	// its corners (webview.go).
 	clip ptr
+	// lastTabTime and lastTabKeycode remember the Tab press that last
+	// reached an embedded web view, so tabOut can ignore the duplicate
+	// press GTK before 4.14 re-delivers to the newly focused surface.
+	lastTabTime, lastTabKeycode uint32
+	hasLastTab                  bool
 	// pageScale is how much the content scales a web view's page, which
 	// WebKit zooms by over the page's own zoom, and corners the radii,
 	// in its allocation's DIPs, its drawing is cut to (webview.go).
@@ -308,6 +313,11 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 		gtkOverlaySetChild(w.controls.overlay, content)
 	} else {
 		gtkBoxAppend(w.box, content)
+	}
+	if s := w.surface; s != nil && s.offload == 0 {
+		// The window holds the widget now: without a GtkGraphicsOffload,
+		// drop the reference newWidget returned.
+		gObjectUnref(s.area)
 	}
 	if b.appMenu != nil && w.hasAppMenu() {
 		w.installMenu(b.appMenu)
@@ -1946,6 +1956,13 @@ func (w *window) webEvent(event ptr) bool {
 		return w.edgeEvent(event, typ)
 	case gdkButtonRelease:
 		return w.edgeRelease(event)
+	case gdkKeyPress:
+		if w.host != nil && isTabKeyval(gdkKeyEventGetKeyval(event)) {
+			w.lastTabTime = gdkEventGetTime(event)
+			w.lastTabKeycode = gdkKeyEventGetKeycode(event)
+			w.hasLastTab = true
+		}
+		return false
 	case gdkGrabBroken:
 		w.dragPending = false
 		w.endLayerMove()
@@ -2087,7 +2104,12 @@ func initWindowCallbacks() {
 			w.watchCapabilities(s)
 		}
 		if s := w.gdkSurface(); s != 0 && (w.surface != nil || w.web != 0) {
-			connect(s, "notify::scale", cbSurfaceScale, data)
+			// GdkSurface:scale came in GTK 4.12: before, scale-factor.
+			if gdkSurfaceGetScale != nil {
+				connect(s, "notify::scale", cbSurfaceScale, data)
+			} else {
+				connect(s, "notify::scale-factor", cbSurfaceScale, data)
+			}
 		}
 		if w.untitled {
 			w.untitled = false
