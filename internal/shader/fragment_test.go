@@ -205,9 +205,15 @@ func Fragment(dst vec4, pos vec2) vec4 {
 	})
 	for _, want := range []string{
 		"if (l1.x <= 0.0 || l1.y <= 0.0)",
-		"decodeShaderTexel(texture(T0, l2 / vec2(textureSize(T0, 0))), uShaderP3[0])",
-		"decodeShaderTexel(texture(T1, l2 / vec2(textureSize(T1, 0))), uShaderP3[1])",
-		"decodeShaderTexel(texture(T2, l2 / vec2(textureSize(T2, 0))), uShaderP3[2])",
+		"if (uShaderP3[0] != 0)",
+		"if (uShaderP3[1] != 0)",
+		"if (uShaderP3[2] != 0)",
+		"p3ToSrgbPremul(texture(T0, l7 / l2))",
+		"p3ToSrgbPremul(texture(T1, l7 / l2))",
+		"p3ToSrgbPremul(texture(T2, l7 / l2))",
+		"return texture(T0, l3 / l2);",
+		"return texture(T1, l3 / l2);",
+		"return texture(T2, l3 / l2);",
 		"if (uShaderFlipRows[0] > 0)",
 		"if (uShaderFlipRows[1] > 0)",
 		"texelFetch(T0,",
