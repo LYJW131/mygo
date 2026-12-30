@@ -18,7 +18,7 @@ import (
 // draw draws (DrawInstances) comes from the instance drawing it, in the
 // slots of an effect's parameters (gpu.Builder).
 func glslCode(p *shaderir.Program, fx *scene.Effect) ([]int, int) {
-	fx.GLSL = glsl.Fragment(p, "shaderFragment", glsl.Options{FlipY: "true", Block: "ShaderUniforms", FlipRows: "uShaderFlipRows", Instance: shader.InstanceUniform}) + `
+	fx.GLSL = glsl.Fragment(p, "shaderFragment", glsl.Options{FlipY: "true", Block: "ShaderUniforms", FlipRows: "uShaderFlipRows", DecodeP3: "uShaderP3", OutputDithered: "(uDisplayP3 != 0)", Instance: shader.InstanceUniform}) + `
 vec4 effect(vec2 p, Effect e) {
 	// p4.z is 1 for a mask glyph, its positions from the box's corner in
 	// p4.xy, and 2 for a quad of those one draw draws.

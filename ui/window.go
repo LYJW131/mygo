@@ -663,6 +663,17 @@ func (h *windowHost) primarySelection() primarySelectionSurface {
 	return s
 }
 
+type pixelSizeHost interface {
+	pixelSize() (int, int)
+}
+
+func (h *windowHost) pixelSize() (int, int) {
+	if ps, ok := h.conn.Surface.(platform.PixelSizeSurface); ok {
+		return ps.PixelSize()
+	}
+	return 0, 0
+}
+
 func (h *windowHost) clipboard() clipboard {
 	if h.conn.Clipboard == nil {
 		return nil
@@ -829,6 +840,9 @@ func (h *windowHost) event(ev platform.SurfaceEvent) bool {
 			r.Invalidate()
 		}
 		h.size()
+		if h.last != nil {
+			h.unshown = true
+		}
 		e.wake()
 		return false
 	case platform.SurfaceFrame:

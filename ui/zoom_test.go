@@ -308,3 +308,34 @@ func TestFramePixelsMatchTheSurfaces(t *testing.T) {
 		}
 	}
 }
+
+type roundedPixelHost struct {
+	testHost
+	pw, ph int
+}
+
+func (h *roundedPixelHost) pixelSize() (int, int) { return h.pw, h.ph }
+
+// A surface whose compositor rounds fractional DPR viewports to the nearest
+// device pixel (e.g. browsers at 1.6x) reports exact backing pixels via
+// PixelSizeSurface so ui does not over-allocate by 1px and trigger a
+// bilinear stretch that cancels pixel-anchored gradient dithering.
+func TestPixelSizeHostOverridesFramePixelsCeiling(t *testing.T) {
+	h := &roundedPixelHost{testHost: testHost{native: true}, pw: 2299, ph: 1435}
+	e := newEngine(h)
+	defer e.close()
+	e.setSize(1437, 897, 1.6)
+	if pw, ph := e.pixels(); pw != 2299 || ph != 1435 {
+		t.Fatalf("1437x897 at 1.6 with PixelSizeSurface: got %dx%d, want 2299x1435", pw, ph)
+	}
+	e.setZoom(1.25)
+	if pw, ph := e.pixels(); pw != 2299 || ph != 1435 {
+		t.Fatalf("zoomed 1437x897 at 1.6 with PixelSizeSurface: got %dx%d, want 2299x1435", pw, ph)
+	}
+	e.setZoom(1)
+	// When pixelSize reports 0, fall back to platform.FramePixels ceiling.
+	h.pw, h.ph = 0, 0
+	if pw, ph := e.pixels(); pw != 2300 || ph != 1436 {
+		t.Fatalf("fallback to FramePixels: got %dx%d, want 2300x1436", pw, ph)
+	}
+}

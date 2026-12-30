@@ -131,7 +131,7 @@ func callType(e *Expr, env TypeEnv) Type {
 		return env.FuncReturn(callee.Index)
 	}
 	switch callee.BuiltinFunc {
-	case BoolF, FrontFacing:
+	case BoolF, FrontFacing, OutputDithered:
 		return Type{Main: Bool}
 	case IntF, Len, Cap:
 		return Type{Main: Int}

@@ -181,6 +181,93 @@ float rectCoverage(vec2 p, vec4 rect, vec4 radii) {
 
 vec4 premul(vec4 c) { return vec4(c.rgb * c.a, c.a); }
 
+uniform int uDisplayP3;
+
+vec3 toLinear(vec3 c) {
+	return mix(pow((max(c, vec3(0.0)) + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
+}
+
+vec3 toSRGB(vec3 c) {
+	return mix(1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, c * 12.92,
+			   lessThanEqual(c, vec3(0.0031308)));
+}
+
+// W3C CSS Color 4 linear sRGB <-> Display P3 3x3 matrices (unit row sums,
+// preserving neutral grays R == G == B identically).
+vec3 srgbToP3RGB(vec3 s) {
+	if (s.r == s.g && s.g == s.b) {
+		return s;
+	}
+	vec3 l = toLinear(s);
+	vec3 p = vec3(0.8224621 * l.r + 0.1775379 * l.g,
+				  0.0331941 * l.r + 0.9668059 * l.g,
+				  0.0170827 * l.r + 0.0723974 * l.g + 0.9105199 * l.b);
+	return toSRGB(clamp(p, 0.0, 1.0));
+}
+
+vec3 p3ToSrgbRGB(vec3 p) {
+	if (p.r == p.g && p.g == p.b) {
+		return p;
+	}
+	vec3 l = toLinear(p);
+	vec3 s = vec3(1.2249401 * l.r - 0.2249401 * l.g,
+				  -0.0420569 * l.r + 1.0420569 * l.g,
+				  -0.0196376 * l.r - 0.0786361 * l.g + 1.0982737 * l.b);
+	return toSRGB(clamp(s, 0.0, 1.0));
+}
+
+vec4 srgbToP3Premul(vec4 c) {
+	if (c.a <= 0.0) {
+		return vec4(0.0);
+	}
+	return vec4(srgbToP3RGB(clamp(c.rgb / c.a, 0.0, 1.0)) * c.a, c.a);
+}
+
+vec4 p3ToSrgbPremul(vec4 c) {
+	if (c.a <= 0.0) {
+		return vec4(0.0);
+	}
+	return vec4(p3ToSrgbRGB(clamp(c.rgb / c.a, 0.0, 1.0)) * c.a, c.a);
+}
+
+vec4 toOutput(vec4 c) {
+	return uDisplayP3 != 0 ? srgbToP3Premul(c) : c;
+}
+
+#endif
+
+#if defined(FRAGMENT) || (defined(CLASS_FRAGMENT) && IMAGE) || defined(BLIT_CLIP_FRAGMENT) || defined(XF_IMAGE_FRAGMENT)
+
+uniform int uImageP3;
+
+#endif
+
+#if defined(FRAGMENT) || defined(EFFECT) || (defined(CLASS_FRAGMENT) && FILL)
+
+float ign(vec2 p) {
+	return fract(52.982919 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+// Chroma-aware 3-channel decorrelated interleaved gradient noise before 8-bit
+// quantization: neutral grays stay monochrome (R == G == B), colored ramps
+// decorrelate RGB channels to suppress opponent-chroma Mach rings, and the
+// amplitude stays strictly below 0.5/255 so exact 8-bit solids never dither.
+vec4 dither8(vec4 c, vec2 pixel) {
+	bool gray = (max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b))) <= 1e-5;
+	float n0 = ign(pixel) - 0.5;
+	float n1 = gray ? n0 : (ign(pixel + vec2(17.0, 29.0)) - 0.5);
+	float n2 = gray ? n0 : (ign(pixel + vec2(41.0, 13.0)) - 0.5);
+	vec3 scaled = c.rgb * 255.0;
+	vec3 frac = abs(scaled - floor(scaled + 0.5));
+	// Taper dither to zero on exact 8-bit integer levels so GPU ROP fixed-point
+	// rounding bias cannot flip exact k/255 solids, while keeping full amplitude
+	// everywhere fractional steps exist (frac >= 0.004).
+	vec3 ditherMask = clamp(frac * 250.0, 0.0, 1.0);
+	vec3 n = vec3(n0, n1, n2) * ditherMask * ((254.0 / 255.0) / 255.0);
+	vec3 room = max(min(c.rgb, c.aaa - c.rgb), vec3(0.0));
+	return vec4(c.rgb + clamp(n, -room, room), c.a);
+}
+
 #endif
 
 #if defined(FRAGMENT) || defined(EFFECT)
@@ -415,15 +502,6 @@ uniform vec2 uSize;
 uniform highp sampler2D uStops;
 #endif
 
-vec3 toLinear(vec3 c) {
-	return mix(pow((c + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
-}
-
-vec3 toSRGB(vec3 c) {
-	return mix(1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, c * 12.92,
-			   lessThanEqual(c, vec3(0.0031308)));
-}
-
 vec3 cbrt3(vec3 v) { return sign(v) * pow(abs(v), vec3(1.0 / 3.0)); }
 
 vec3 oklab(vec3 srgb) {
@@ -533,18 +611,15 @@ vec4 paintColor(vec2 p, float mode, vec4 rect, vec4 c1, vec4 c2, vec4 g) {
 	return premul(c1) * cov + premul(c2) * (1.0 - cov);
 }
 
-// A common half-level of interleaved gradient noise before 8-bit blending
-// preserves fractional steps. Anchor it to the destination pixel, even on
-// transformed paths. Keep alpha and the limits of premultiplied RGB intact.
+// Convert to the target color space in float32 first, then apply chroma-aware
+// 3-channel decorrelated IGN dither before 8-bit quantization on gradients.
+// Anchor dither to the destination pixel, even on transformed paths.
 vec4 paint(vec2 p, float mode, vec4 rect, vec4 c1, vec4 c2, vec4 g) {
-	vec4 c = paintColor(p, mode, rect, c1, c2, g);
+	vec4 c = toOutput(paintColor(p, mode, rect, c1, c2, g));
 	if (mode < 0.5 || (mode > 2.5 && mode < 3.5)) {
 		return c;
 	}
-	vec2 pixel = vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y);
-	float n = (fract(52.982919 * fract(dot(pixel, vec2(0.06711056, 0.00583715)))) - 0.5) / 255.0;
-	vec3 room = min(c.rgb, c.aaa - c.rgb);
-	return vec4(c.rgb + clamp(vec3(n), -room, room), c.a);
+	return dither8(c, vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y));
 }
 
 // dash returns how much of a dashed border shows at p: each side, which
@@ -628,7 +703,7 @@ void main() {
 		// modeOf(): 1 dashes the border, 2 paints it with the gradient (the
 		// inside with plain color), 3 both.
 		bool borderPaint = modeOf() > 1.5;
-		res = (borderPaint ? premul(vColor) : pc) * outer;
+		res = (borderPaint ? toOutput(premul(vColor)) : pc) * outer;
 		vec4 bw = vWidths; // top, right, bottom, left
 		if (border) {
 			float bc = clamp(outer - inner, 0.0, 1.0);
@@ -636,7 +711,8 @@ void main() {
 			if (dashed > 0.5) {
 				bc *= dash(p, vRect, bw);
 			}
-			vec4 b = (borderPaint ? pc * vec4(vBorder.rgb * vBorder.a, vBorder.a) : premul(vBorder)) * bc;
+			vec4 borderCol = toOutput(premul(vBorder));
+			vec4 b = (borderPaint ? pc * borderCol : borderCol) * bc;
 			res = b + res * (1.0 - b.a);
 		}
 		fragColor = res * clip * vOpacity;
@@ -653,7 +729,7 @@ void main() {
 			float corner = max(max(vInner.x, vInner.y), max(vInner.z, vInner.w));
 			hole = sigma > 0.0 ? boxShadow(p, vWidths, sigma, corner) : inner;
 		}
-		res = premul(vColor) * (outer * (1.0 - hole));
+		res = toOutput(premul(vColor)) * (outer * (1.0 - hole));
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
 		fragAlpha = fragColor.aaaa;
@@ -668,7 +744,7 @@ void main() {
 		if (vWidths.z > 0.0 && vWidths.w > 0.0) {
 			s *= 1.0 - inner; // outside the box casting it
 		}
-		res = premul(vColor) * s;
+		res = toOutput(premul(vColor)) * s;
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
 		fragAlpha = fragColor.aaaa;
@@ -688,7 +764,7 @@ void main() {
 		return;
 	}
 	if (kind < 3.5) {
-		res = sampleLocal(uColor, textureSize(uColor, 0), tex, vWidths, transformedAA()) * vColor.a * outer;
+		res = toOutput(sampleLocal(uColor, textureSize(uColor, 0), tex, vWidths, transformedAA())) * vColor.a * outer;
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
 		fragAlpha = fragColor.aaaa;
@@ -711,13 +787,28 @@ void main() {
 			if (gray > 0.5) {
 				res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
 			}
+			res = toOutput(tint(res, vColor)) * outer;
 		} else {
 			res = sampleImage(uImage, textureSize(uImage, 0), tex, vWidths, vParam, dtex);
-			if (modeOf() > 0.5) {
-				res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
+			if (uImageP3 != 0) {
+				if (modeOf() > 0.5) {
+					res = p3ToSrgbPremul(res);
+					res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
+				} else if (uDisplayP3 == 0) {
+					res = p3ToSrgbPremul(res);
+				}
+				if (vColor != vec4(1.0)) {
+					vec4 tc = uDisplayP3 != 0 ? vec4(srgbToP3RGB(vColor.rgb), vColor.a) : vColor;
+					res = tint(res, tc);
+				}
+				res *= outer;
+			} else {
+				if (modeOf() > 0.5) {
+					res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
+				}
+				res = toOutput(tint(res, vColor)) * outer;
 			}
 		}
-		res = tint(res, vColor) * outer;
 		fragColor = res * clip * vOpacity;
 #ifdef DUAL
 		fragAlpha = fragColor.aaaa;

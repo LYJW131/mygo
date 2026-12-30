@@ -17,6 +17,7 @@ import (
 	_ "embed"
 	"fmt"
 	"image"
+	"math"
 	"os"
 	"runtime"
 	"strings"
@@ -112,6 +113,10 @@ type texture struct {
 	w, h      int
 	gen, ver  uint64
 	lastFrame uint64
+	// element marks a texture uploaded from a browser DOM element via
+	// uploadElement, and p3 records whether the browser decoded it directly
+	// to Display P3 (unpackColorSpace == "display-p3").
+	element, p3 bool
 	// A still bitmap on WebGL. Do not keep the decoded image alive.
 	source weak.Pointer[scene.Image]
 }
@@ -142,11 +147,22 @@ type Renderer struct {
 	vao, buf     uint32
 	uSize        int32
 	sizeW, sizeH int
-	mask         texture
-	color        texture
-	empty        uint32 // a texture to bind where there is none
-	images       map[uint64]*texture
-	frame        uint64
+	mainUniforms programUniforms
+	// displayP3 enables direct 8-bit Display P3 rendering across all targets
+	// (default framebuffer, canvases, and backdrops) without an extra FBO.
+	// ctxP3 tracks the last Display P3 state observed from the current GL
+	// context so dynamic monitor gamut changes take effect without clobbering
+	// explicit SetDisplayP3 calls in tests.
+	displayP3, ctxP3 bool
+	mask             texture
+	color            texture
+	empty            uint32 // a texture to bind where there is none
+	images           map[uint64]*texture
+	// p3Tex marks non-canvas textures (such as WebGL <video> uploads with
+	// unpackColorSpace == "display-p3" and blurred copies of P3 textures)
+	// that already hold Display P3 premultiplied pixels.
+	p3Tex map[uint32]bool
+	frame uint64
 	// canvases are the textures canvases are drawn into, and canvasTex
 	// the names of those textures.
 	canvases  map[uint64]*canvasTexture
@@ -232,15 +248,81 @@ var noPartial = os.Getenv("MYGO_PARTIAL") == "0"
 // next frame draws whole.
 func (r *Renderer) Invalidate() { r.held = false }
 
+// DisplayP3 reports whether the renderer outputs Display P3 pixels directly.
+func (r *Renderer) DisplayP3() bool { return r.displayP3 }
+
+// SetDisplayP3 switches the renderer between sRGB (false) and direct 8-bit
+// Display P3 (true) output. Changing modes invalidates the preserved
+// framebuffer, cached canvases, and DOM video element textures so the next
+// frame redraws whole in the new color space.
+func (r *Renderer) SetDisplayP3(on bool) {
+	if r.displayP3 == on {
+		return
+	}
+	r.displayP3 = on
+	r.Invalidate()
+	for _, t := range r.canvases {
+		t.ver = 0
+	}
+	for _, t := range r.images {
+		if t.element {
+			t.ver = 0
+		}
+	}
+}
+
+func (r *Renderer) setP3Tex(tex uint32, p3 bool) {
+	if tex == 0 {
+		return
+	}
+	if p3 {
+		if r.p3Tex == nil {
+			r.p3Tex = map[uint32]bool{}
+		}
+		r.p3Tex[tex] = true
+	} else {
+		delete(r.p3Tex, tex)
+	}
+}
+
+func (r *Renderer) isP3Texture(tex uint32) bool {
+	if tex == 0 {
+		return false
+	}
+	if r.canvasTex[tex] {
+		return r.displayP3
+	}
+	return r.p3Tex[tex]
+}
+
+// programUniforms caches Display P3 uniform locations and their last uploaded
+// values for a linked program.
+type programUniforms struct {
+	uDisplayP3 int32
+	uImageP3   int32
+	displayP3  int32
+	imageP3    int32
+}
+
+func (u *programUniforms) initUniforms(prog uint32) {
+	u.uDisplayP3 = glGetUniformLocation(prog, "uDisplayP3")
+	u.uImageP3 = glGetUniformLocation(prog, "uImageP3")
+	u.displayP3, u.imageP3 = -1, -1
+}
+
 // effectProgram is the program of an effect and the location of its
 // uSize, or why it has none.
 type effectProgram struct {
 	program uint32
 	uSize   int32
 	w, h    int
+	programUniforms
 	// flipRows is the location of a shader's uShaderFlipRows, which tells
 	// it the canvases among its images, whose rows go up.
 	flipRows int32
+	// shaderP3 is the location of a shader's uShaderP3, which tells it which
+	// of its bound textures hold Display P3 pixels to decode back to sRGB.
+	shaderP3 int32
 	err      error
 }
 
@@ -251,7 +333,8 @@ type classProgram struct {
 	program uint32
 	uSize   int32
 	w, h    int
-	dual    bool
+	programUniforms
+	dual bool
 }
 
 // blendState is the GL blending state active for a batch.
@@ -328,6 +411,8 @@ func (r *Renderer) init() error {
 	r.maxSize = int(size)
 	r.dual = !r.es || hasExtension("GL_EXT_blend_func_extended")
 	r.software = softwareRenderer(rendererString())
+	r.ctxP3 = contextDisplayP3()
+	r.displayP3 = r.ctxP3
 	header, headerPlain := headers(r.es, r.dual)
 	r.header, r.headerPlain = header, headerPlain
 	var err error
@@ -337,6 +422,7 @@ func (r *Renderer) init() error {
 	}
 	glUseProgram(r.program)
 	r.uSize = glGetUniformLocation(r.program, "uSize")
+	r.mainUniforms.initUniforms(r.program)
 	if runtime.GOOS == "js" {
 		glUniform1i(glGetUniformLocation(r.program, "uSampleSide"), 4)
 	}
@@ -395,6 +481,8 @@ func (r *Renderer) effectProgram(e *scene.Effect) *effectProgram {
 	}
 	glUseProgram(p.program)
 	p.uSize = glGetUniformLocation(p.program, "uSize")
+	p.initUniforms(p.program)
+	p.flipRows, p.shaderP3 = -1, -1
 	if runtime.GOOS == "js" {
 		glUniform1i(glGetUniformLocation(p.program, "uSampleSide"), 4)
 	}
@@ -413,6 +501,7 @@ func (r *Renderer) effectProgram(e *scene.Effect) *effectProgram {
 			}
 		}
 		p.flipRows = glGetUniformLocation(p.program, "uShaderFlipRows")
+		p.shaderP3 = glGetUniformLocation(p.program, "uShaderP3")
 	}
 	return p
 }
@@ -432,23 +521,34 @@ func (r *Renderer) bindShader(b gpu.Batch) {
 	}
 	// A canvas's rows go up, as GL's framebuffers draw them: the shader
 	// flips the rows of those it reads.
-	var flip [4]int32
+	var flip, p3 [4]int32
 	for i, t := range b.Textures {
 		glActiveTexture(glTexture0 + 5 + uint32(i))
 		if i == gpu.BackdropImage && b.Backdrop != 0 {
 			// A shader reading its backdrop reads it as this image, its
 			// rows going down.
 			glBindTexture(glTexture2D, r.backdrop[0].tex)
+			if r.displayP3 {
+				p3[i] = 1
+			}
 			continue
 		}
 		glBindTexture(glTexture2D, or(uint32(t), r.empty))
 		if img := b.Shader.Images[i]; t != 0 && img != nil && r.canvasTex[uint32(t)] {
 			flip[i] = int32(img.H)
 		}
+		if t != 0 && r.isP3Texture(uint32(t)) {
+			p3[i] = 1
+		}
 	}
 	glActiveTexture(glTexture0 + 2)
-	if p := r.effects[b.Effect]; p != nil && p.flipRows >= 0 {
-		glUniform4i(p.flipRows, flip[0], flip[1], flip[2], flip[3])
+	if p := r.effects[b.Effect]; p != nil {
+		if p.flipRows >= 0 {
+			glUniform4i(p.flipRows, flip[0], flip[1], flip[2], flip[3])
+		}
+		if p.shaderP3 >= 0 {
+			glUniform4i(p.shaderP3, p3[0], p3[1], p3[2], p3[3])
+		}
 	}
 }
 
@@ -644,6 +744,7 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 	t := r.images[img.ID()]
 	if t != nil && t.chroma != 0 {
 		// It showed a frame of video in planes, and no longer does.
+		delete(r.p3Tex, t.tex)
 		glDeleteTextures(1, &t.tex)
 		glDeleteTextures(1, &t.chroma)
 		delete(r.images, img.ID())
@@ -664,9 +765,10 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 		img.Uploaded()
 	} else if t.w != w || t.h != h {
 		if pix := gpu.TexturePixels(img, w, h); pix != nil {
+			delete(r.p3Tex, t.tex)
 			glDeleteTextures(1, &t.tex)
 			t.tex = newTexture(glRGBA8, glRGBA, w, h, pix, w*4)
-			t.w, t.h, t.ver = w, h, img.Version()
+			t.w, t.h, t.ver, t.element, t.p3 = w, h, img.Version(), false, false
 			img.Uploaded()
 		}
 	} else if t.ver != img.Version() {
@@ -675,7 +777,8 @@ func (r *Renderer) imageTexture(img *scene.Image) uintptr {
 			unpack(w*4, glRGBA8)
 			glTexSubImage2D(glTexture2D, 0, 0, 0, int32(w), int32(h), glRGBA, glUnsignedByte, unsafe.Pointer(&pix[0]))
 			unpackReset()
-			t.ver = img.Version()
+			delete(r.p3Tex, t.tex)
+			t.ver, t.element, t.p3 = img.Version(), false, false
 			img.Uploaded()
 		}
 	}
@@ -691,6 +794,7 @@ func (r *Renderer) planesTexture(img *scene.Image, s *scene.Surface) uintptr {
 	cw, ch := (img.W+1)/2, (img.H+1)/2
 	t := r.images[img.ID()]
 	if t != nil && (t.chroma == 0 || t.w != img.W || t.h != img.H) {
+		delete(r.p3Tex, t.tex)
 		glDeleteTextures(1, &t.tex)
 		if t.chroma != 0 {
 			glDeleteTextures(1, &t.chroma)
@@ -721,6 +825,7 @@ func (r *Renderer) planesTexture(img *scene.Image, s *scene.Surface) uintptr {
 func (r *Renderer) elementTexture(img *scene.Image, s *scene.Surface) uintptr {
 	t := r.images[img.ID()]
 	if t != nil && t.chroma != 0 {
+		delete(r.p3Tex, t.tex)
 		glDeleteTextures(1, &t.tex)
 		glDeleteTextures(1, &t.chroma)
 		delete(r.images, img.ID())
@@ -739,6 +844,9 @@ func (r *Renderer) elementTexture(img *scene.Image, s *scene.Surface) uintptr {
 		// WebGL chose the size. Don't reuse it for an upload of pixels.
 		t.w, t.h = 0, 0
 		t.ver = img.Version()
+		t.element = true
+		t.p3 = contextUnpackP3()
+		r.setP3Tex(t.tex, t.p3)
 	}
 	t.lastFrame = r.frame
 	return uintptr(t.tex)
@@ -767,6 +875,10 @@ func (r *Renderer) Render(s *scene.Scene) error {
 		if err := r.init(); err != nil {
 			return err
 		}
+	}
+	if p3 := contextDisplayP3(); p3 != r.ctxP3 {
+		r.ctxP3 = p3
+		r.SetDisplayP3(p3)
 	}
 	if err := r.draw(s); err != nil {
 		return err
@@ -943,6 +1055,7 @@ func (p *classProgram) finish(cl, prog uint32, err error) {
 	p.program = prog
 	glUseProgram(prog)
 	p.uSize = glGetUniformLocation(prog, "uSize")
+	p.initUniforms(prog)
 	for _, u := range []struct {
 		name string
 		unit int32
@@ -968,6 +1081,7 @@ func (r *Renderer) opaqueProgram() *classProgram {
 	}
 	p.program = prog
 	p.uSize = glGetUniformLocation(prog, "uSize")
+	p.initUniforms(prog)
 	r.opaque = p
 	return p
 }
@@ -999,6 +1113,7 @@ func (r *Renderer) imageProgram(slot **classProgram, prefix string, withHelpers 
 	p.program = prog
 	glUseProgram(prog)
 	p.uSize = glGetUniformLocation(prog, "uSize")
+	p.initUniforms(prog)
 	if l := glGetUniformLocation(prog, "uImage"); l >= 0 {
 		glUniform1i(l, 2)
 	}
@@ -1086,24 +1201,29 @@ func clipCovers(c [4]float32, sc gpu.Scissor) bool {
 // batchProgram returns the GL program, its uSize location and cached size, and
 // the blending state for batch bt built by b.
 func (r *Renderer) batchProgram(b *gpu.Builder, bt *gpu.Batch) (prog uint32, uSize int32, pw, ph *int, blend blendState) {
+	prog, uSize, pw, ph, _, blend = r.batchProgramUniforms(b, bt)
+	return
+}
+
+func (r *Renderer) batchProgramUniforms(b *gpu.Builder, bt *gpu.Batch) (prog uint32, uSize int32, pw, ph *int, u *programUniforms, blend blendState) {
 	if bt.Effect != nil {
 		p := r.effectProgram(bt.Effect)
-		return p.program, p.uSize, &p.w, &p.h, blendFor(false, bt.Hole, r.dual)
+		return p.program, p.uSize, &p.w, &p.h, &p.programUniforms, blendFor(false, bt.Hole, r.dual)
 	}
 	if b.Classes && !b.NoClasses && b.GeneralClasses&(1<<gpu.ClassImage) == 0 &&
 		bt.Image != 0 && bt.Chroma == 0 && !bt.Hole && !bt.Opaque && bt.Count > 0 {
 		switch classifyImageBatch(b.Instances[bt.Start:bt.Start+bt.Count], bt.Scissor) {
 		case imageBlit:
 			if p := r.imageProgram(&r.blit, "BLIT", false); p.program != 0 {
-				return p.program, p.uSize, &p.w, &p.h, blendOver
+				return p.program, p.uSize, &p.w, &p.h, &p.programUniforms, blendOver
 			}
 		case imageBlitClip:
 			if p := r.imageProgram(&r.blitClip, "BLIT_CLIP", true); p.program != 0 {
-				return p.program, p.uSize, &p.w, &p.h, blendOver
+				return p.program, p.uSize, &p.w, &p.h, &p.programUniforms, blendOver
 			}
 		case imageAffine:
 			if p := r.imageProgram(&r.xfImage, "XF_IMAGE", true); p.program != 0 {
-				return p.program, p.uSize, &p.w, &p.h, blendOver
+				return p.program, p.uSize, &p.w, &p.h, &p.programUniforms, blendOver
 			}
 		}
 	}
@@ -1111,13 +1231,13 @@ func (r *Renderer) batchProgram(b *gpu.Builder, bt *gpu.Batch) (prog uint32, uSi
 	if cl&(1<<gpu.ClassGeneral) == 0 && cl < 1<<gpu.NumClasses {
 		if bt.Opaque {
 			if p := r.opaqueProgram(); p.program != 0 {
-				return p.program, p.uSize, &p.w, &p.h, blendNone
+				return p.program, p.uSize, &p.w, &p.h, &p.programUniforms, blendNone
 			}
 		} else if p := r.classProgramFor(cl); p.program != 0 {
-			return p.program, p.uSize, &p.w, &p.h, blendFor(false, bt.Hole, p.dual)
+			return p.program, p.uSize, &p.w, &p.h, &p.programUniforms, blendFor(false, bt.Hole, p.dual)
 		}
 	}
-	return r.program, r.uSize, &r.sizeW, &r.sizeH, blendFor(bt.Opaque, bt.Hole, r.dual)
+	return r.program, r.uSize, &r.sizeW, &r.sizeH, &r.mainUniforms, blendFor(bt.Opaque, bt.Hole, r.dual)
 }
 
 func blendFor(opaque, hole, dual bool) blendState {
@@ -1351,6 +1471,9 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 	glViewport(0, 0, int32(s.Width), int32(s.Height))
 	glDisable(glScissorTest)
 	c := s.Clear.Premul(1)
+	if r.displayP3 {
+		c = srgbToP3Premul(c)
+	}
 	glClearColor(c[0], c[1], c[2], c[3])
 	areas := []gpu.Scissor{{Right: int32(s.Width), Bottom: int32(s.Height)}}
 	if part != nil {
@@ -1386,7 +1509,7 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 		if bt.Count == 0 || !meets(sc, areas) {
 			continue
 		}
-		want, uSize, pw, ph, wantBlend := r.batchProgram(b, &bt)
+		want, uSize, pw, ph, u, wantBlend := r.batchProgramUniforms(b, &bt)
 		if want == 0 {
 			continue
 		}
@@ -1412,6 +1535,11 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 				glUniform2f(uSize, float32(s.Width), float32(s.Height))
 				*pw, *ph = s.Width, s.Height
 			}
+			wantP3 := boolInt32(r.displayP3)
+			if u.uDisplayP3 >= 0 && u.displayP3 != wantP3 {
+				glUniform1i(u.uDisplayP3, wantP3)
+				u.displayP3 = wantP3
+			}
 		}
 		if bt.Image != 0 && bt.Image != bound {
 			bound = bt.Image
@@ -1420,6 +1548,13 @@ func (r *Renderer) drawBuilt(s *scene.Scene, b *gpu.Builder, part *gpu.Part) err
 				glActiveTexture(glTexture0 + chromaUnit)
 				glBindTexture(glTexture2D, uint32(bt.Chroma))
 				glActiveTexture(glTexture0 + 2)
+			}
+		}
+		if u.uImageP3 >= 0 {
+			imgP3 := boolInt32(bt.Image != 0 && r.isP3Texture(uint32(bt.Image)))
+			if u.imageP3 != imgP3 {
+				glUniform1i(u.uImageP3, imgP3)
+				u.imageP3 = imgP3
 			}
 		}
 		if wantMask := or(uint32(bt.ClipMask), r.empty); wantMask != clipMask {
@@ -1560,6 +1695,7 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 	if src == 0 || w <= 0 || h <= 0 || w > r.maxSize || h > r.maxSize {
 		return 0
 	}
+	srcP3 := r.isP3Texture(src)
 	var fb int32
 	glGetIntegerv(glFramebufferBinding, &fb)
 	defer glBindFramebuffer(glFramebuffer, uint32(fb))
@@ -1575,6 +1711,9 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 	}
 	out := &r.blurred[r.used]
 	r.used++
+	if out.tex != 0 && (out.w != w || out.h != h) {
+		delete(r.p3Tex, out.tex)
+	}
 	if out.fit(w, h) != nil {
 		return 0
 	}
@@ -1594,6 +1733,7 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 	if bk.Radius == 0 {
 		r.passInto(out, w, h)
 		glDisable(glScissorTest)
+		r.setP3Tex(out.tex, srcP3)
 		return uintptr(out.tex)
 	}
 	r.passInto(&r.blurTmp[0], w, h)
@@ -1605,6 +1745,7 @@ func (r *Renderer) blurImage(img *scene.Image, bk scene.Backdrop) uintptr {
 	r.passInto(out, w, h)
 	glBindTexture(glTexture2D, 0)
 	glDisable(glScissorTest)
+	r.setP3Tex(out.tex, srcP3)
 	return uintptr(out.tex)
 }
 
@@ -1749,6 +1890,7 @@ func or(a, b uint32) uint32 {
 func (r *Renderer) forget() {
 	r.program, r.vao, r.buf, r.empty, r.ubo = 0, 0, 0, 0, 0
 	r.sizeW, r.sizeH = 0, 0
+	r.mainUniforms = programUniforms{uDisplayP3: -1, uImageP3: -1, displayP3: -1, imageP3: -1}
 	r.down, r.blur, r.passVAO = passProgram{}, passProgram{}, 0
 	r.pendingClasses = nil
 	r.classes, r.opaque, r.blit, r.blitClip, r.xfImage = [1 << gpu.NumClasses]*classProgram{}, nil, nil, nil, nil
@@ -1756,6 +1898,7 @@ func (r *Renderer) forget() {
 	r.grab, r.backdrop, r.backdropFB = texture{}, [2]texture{}, [2]uint32{}
 	r.mask, r.color = texture{}, texture{}
 	clear(r.images)
+	clear(r.p3Tex)
 	for _, t := range r.canvases {
 		t.b.Release()
 	}
@@ -1896,6 +2039,7 @@ func (r *Renderer) sweep() {
 	for key, t := range r.images {
 		age := r.frame - t.lastFrame
 		if age > limit || age > imageAge && t.source.Value() == nil {
+			delete(r.p3Tex, t.tex)
 			glDeleteTextures(1, &t.tex)
 			if t.chroma != 0 {
 				glDeleteTextures(1, &t.chroma)
@@ -1919,4 +2063,54 @@ func meets(sc gpu.Scissor, areas []gpu.Scissor) bool {
 		}
 	}
 	return false
+}
+
+func boolInt32(b bool) int32 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func srgbToLinear(c float64) float64 {
+	if c <= 0.04045 {
+		return c / 12.92
+	}
+	return math.Pow((c+0.055)/1.055, 2.4)
+}
+
+func linearToSRGB(c float64) float64 {
+	if c <= 0.0031308 {
+		return c * 12.92
+	}
+	return 1.055*math.Pow(c, 1.0/2.4) - 0.055
+}
+
+func srgbToP3RGB(r, g, b float64) (float64, float64, float64) {
+	lr, lg, lb := srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)
+	pr := min(max(0.8224621*lr+0.1775379*lg, 0), 1)
+	pg := min(max(0.0331941*lr+0.9668059*lg, 0), 1)
+	pb := min(max(0.0170827*lr+0.0723974*lg+0.9105199*lb, 0), 1)
+	return linearToSRGB(pr), linearToSRGB(pg), linearToSRGB(pb)
+}
+
+func p3ToSrgbRGB(r, g, b float64) (float64, float64, float64) {
+	lr, lg, lb := srgbToLinear(r), srgbToLinear(g), srgbToLinear(b)
+	sr := min(max(1.2249401*lr-0.2249401*lg, 0), 1)
+	sg := min(max(-0.0420569*lr+1.0420569*lg, 0), 1)
+	sb := min(max(-0.0196376*lr-0.0786361*lg+1.0982737*lb, 0), 1)
+	return linearToSRGB(sr), linearToSRGB(sg), linearToSRGB(sb)
+}
+
+func srgbToP3Premul(c [4]float32) [4]float32 {
+	a := float64(c[3])
+	if a <= 0 {
+		return [4]float32{}
+	}
+	r, g, b := srgbToP3RGB(
+		min(max(float64(c[0])/a, 0), 1),
+		min(max(float64(c[1])/a, 0), 1),
+		min(max(float64(c[2])/a, 0), 1),
+	)
+	return [4]float32{float32(r * a), float32(g * a), float32(b * a), c[3]}
 }

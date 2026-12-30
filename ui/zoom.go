@@ -174,6 +174,11 @@ func (e *engine) windowSize() (w, h, scale float32) {
 // pixels returns the size of the frame in device pixels: the window's,
 // whose rounding a zoom keeps.
 func (e *engine) pixels() (int, int) {
+	if h, ok := e.host.(pixelSizeHost); ok {
+		if pw, ph := h.pixelSize(); pw > 0 && ph > 0 {
+			return pw, ph
+		}
+	}
 	w, h, s := e.width, e.height, e.scale
 	if e.zoomed() {
 		w, h, s = e.zoom.w, e.zoom.h, e.zoom.scale

@@ -335,3 +335,45 @@ func TestWebGLPreparesWithoutCompletionQueries(t *testing.T) {
 		t.Fatalf("prepared effect: %v, %v", p.program, p.err)
 	}
 }
+
+func TestWebGLDisplayP3Context(t *testing.T) {
+	// Mock WebGL2 context without drawingBufferColorSpace must not falsely report
+	// Display P3 via JS expando properties.
+	plain := js.ValueOf(map[string]any{
+		"getExtension": js.FuncOf(func(js.Value, []js.Value) any { return js.Null() }),
+	})
+	c := &Context{v: plain, unpackAlign: 4}
+	if c.SetDisplayP3(true) || c.DisplayP3() {
+		t.Fatal("legacy context without drawingBufferColorSpace reported Display P3")
+	}
+
+	// Context with string drawingBufferColorSpace & unpackColorSpace accepts P3
+	// and preserves the setting across Renew() after context loss.
+	p3ctx := js.ValueOf(map[string]any{
+		"drawingBufferColorSpace": "srgb",
+		"unpackColorSpace":        "srgb",
+		"getExtension":            js.FuncOf(func(js.Value, []js.Value) any { return js.Null() }),
+	})
+	c2 := &Context{v: p3ctx, unpackAlign: 4}
+	if !c2.SetDisplayP3(true) || !c2.DisplayP3() || !c2.unpackP3 {
+		t.Fatalf("SetDisplayP3(true): displayP3=%v unpackP3=%v, want true/true", c2.DisplayP3(), c2.unpackP3)
+	}
+	if got := p3ctx.Get("drawingBufferColorSpace").String(); got != "display-p3" {
+		t.Fatalf("drawingBufferColorSpace = %q, want display-p3", got)
+	}
+	if got := p3ctx.Get("unpackColorSpace").String(); got != "display-p3" {
+		t.Fatalf("unpackColorSpace = %q, want display-p3", got)
+	}
+	// Simulate browser resetting color spaces during context loss, then restoring.
+	p3ctx.Set("drawingBufferColorSpace", "srgb")
+	p3ctx.Set("unpackColorSpace", "srgb")
+	c2.Renew()
+	if !c2.DisplayP3() || !c2.unpackP3 || p3ctx.Get("drawingBufferColorSpace").String() != "display-p3" {
+		t.Fatalf("Renew did not restore Display P3: displayP3=%v unpackP3=%v attr=%q",
+			c2.DisplayP3(), c2.unpackP3, p3ctx.Get("drawingBufferColorSpace").String())
+	}
+	if c2.SetDisplayP3(false) || c2.DisplayP3() || c2.unpackP3 || p3ctx.Get("drawingBufferColorSpace").String() != "srgb" {
+		t.Fatalf("SetDisplayP3(false) did not restore sRGB: displayP3=%v unpackP3=%v attr=%q",
+			c2.DisplayP3(), c2.unpackP3, p3ctx.Get("drawingBufferColorSpace").String())
+	}
+}

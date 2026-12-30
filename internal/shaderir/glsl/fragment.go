@@ -22,6 +22,14 @@ type Options struct {
 	// which gives, for each texture, the height of an image whose rows go
 	// up, as GL's framebuffers draw them, or 0: texel reads flip those.
 	FlipRows string
+	// DecodeP3, unless empty, names a uniform ivec4 that the renderer sets
+	// (non-zero for each texture holding Display P3 premultiplied pixels):
+	// texel reads convert those textures to sRGB with p3ToSrgbPremul.
+	DecodeP3 string
+	// OutputDithered, unless empty, is a boolean GLSL expression reporting
+	// whether the renderer converts and dithers the fragment output in the
+	// target color space after shaderFragment returns.
+	OutputDithered string
 	// Instance, unless empty, names a uniform of p (p.UniformNames) that
 	// the renderer's code sets for each instance it draws rather than the
 	// uniforms: the functions read in its place the global variable
@@ -48,7 +56,7 @@ func Fragment(p *shaderir.Program, name string, o Options) string {
 	if entry == nil {
 		return ""
 	}
-	c := &compileContext{version: GLSLVersionES300, projectionMatrixUniformIndex: -1, structNames: map[string]string{}, library: true, flipY: o.FlipY, flipRows: o.FlipRows,
+	c := &compileContext{version: GLSLVersionES300, projectionMatrixUniformIndex: -1, structNames: map[string]string{}, library: true, flipY: o.FlipY, flipRows: o.FlipRows, decodeP3: o.DecodeP3, outputDithered: o.OutputDithered,
 		instance: slices.Index(lib.UniformNames, o.Instance)}
 	if o.Instance == "" {
 		c.instance = -1
@@ -78,6 +86,12 @@ func Fragment(p *shaderir.Program, name string, o Options) string {
 		lines = append(lines, fmt.Sprintf("uniform ivec4 %s;", o.FlipRows), "",
 			"ivec2 flipRows(ivec2 p, int h) {",
 			"\treturn h > 0 ? ivec2(p.x, h - 1 - p.y) : p;",
+			"}")
+	}
+	if o.DecodeP3 != "" {
+		lines = append(lines, fmt.Sprintf("uniform ivec4 %s;", o.DecodeP3), "",
+			"vec4 decodeShaderTexel(vec4 c, int isP3) {",
+			"\treturn isP3 != 0 ? p3ToSrgbPremul(c) : c;",
 			"}")
 	}
 	lines = append(lines, "")

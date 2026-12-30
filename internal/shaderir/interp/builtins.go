@@ -147,6 +147,8 @@ func (c *compiler) builtin(fn *function, e *shaderir.Expr) operand {
 		return c.construct(t, args)
 	case shaderir.FrontFacing:
 		return c.constBits(t, 1)
+	case shaderir.OutputDithered:
+		return c.constBits(t, 0)
 	case shaderir.TexelAt:
 		return c.texelAt(t, args[0], args[1])
 	case shaderir.Min, shaderir.Max:

@@ -710,6 +710,9 @@ func devicePixelRatio() float64 {
 }
 
 func matches(query string) bool {
+	if js.Global().Get("matchMedia").Type() != js.TypeFunction {
+		return false
+	}
 	return js.Global().Call("matchMedia", query).Get("matches").Bool()
 }
 

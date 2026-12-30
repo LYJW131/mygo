@@ -22,8 +22,11 @@ type Context struct {
 	// KHR_parallel_shader_compile. Prepared programs belong to this
 	// context until a renderer claims them, or the surface closes.
 	subpixel, dual, parallel bool
-	prepared                 map[string]uint32
-	waiting                  []uint32
+	// wantP3 is whether the host requested a Display P3 drawing buffer;
+	// displayP3 and unpackP3 confirm what the browser actually accepted.
+	wantP3, displayP3, unpackP3 bool
+	prepared                    map[string]uint32
+	waiting                     []uint32
 	// The pixel store's unpacking, which uploads read Go's pixels by.
 	unpackAlign, unpackRow int32
 	// scratch is a Uint8Array that Go's bytes are copied into for WebGL
@@ -99,7 +102,48 @@ func (c *Context) Renew() {
 	c.parallel = !c.v.Call("getExtension", "KHR_parallel_shader_compile").IsNull()
 	c.dual = c.subpixel && !c.v.Call("getExtension", "WEBGL_blend_func_extended").IsNull()
 	c.unpackAlign, c.unpackRow = 4, 0
+	c.applyColorSpace()
 }
+
+// SetDisplayP3 configures the WebGL 2 context's drawingBufferColorSpace and
+// unpackColorSpace for Display P3 (when on is true) or sRGB (when false),
+// reporting whether the browser accepted "display-p3".
+func (c *Context) SetDisplayP3(on bool) bool {
+	c.wantP3 = on
+	c.applyColorSpace()
+	return c.displayP3
+}
+
+// DisplayP3 reports whether the context's drawing buffer is configured as
+// "display-p3".
+func (c *Context) DisplayP3() bool { return c.displayP3 }
+
+// ApplyColorSpace re-applies the configured drawingBufferColorSpace and
+// unpackColorSpace on the WebGL 2 context (e.g. after canvas backing resize).
+func (c *Context) ApplyColorSpace() { c.applyColorSpace() }
+
+func (c *Context) applyColorSpace() {
+	c.displayP3, c.unpackP3 = false, false
+	if c.v.Get("drawingBufferColorSpace").Type() == js.TypeString {
+		space := "srgb"
+		if c.wantP3 {
+			space = "display-p3"
+		}
+		c.v.Set("drawingBufferColorSpace", space)
+		c.displayP3 = c.v.Get("drawingBufferColorSpace").String() == "display-p3"
+	}
+	if c.v.Get("unpackColorSpace").Type() == js.TypeString {
+		unpack := "srgb"
+		if c.displayP3 {
+			unpack = "display-p3"
+		}
+		c.v.Set("unpackColorSpace", unpack)
+		c.unpackP3 = c.v.Get("unpackColorSpace").String() == "display-p3"
+	}
+}
+
+func contextDisplayP3() bool { return cur != nil && cur.displayP3 }
+func contextUnpackP3() bool  { return cur != nil && cur.unpackP3 }
 
 // ID returns the context's number, which changes with Renew.
 func (c *Context) ID() uintptr { return c.id }

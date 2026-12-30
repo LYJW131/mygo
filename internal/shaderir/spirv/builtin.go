@@ -70,6 +70,8 @@ func (fn *fnc) builtin(e *shaderir.Expr, want shaderir.BasicType) value {
 	case shaderir.FrontFacing:
 		// A library draws front faces alone.
 		return value{c.constBool(true), shaderir.Type{Main: shaderir.Bool}}
+	case shaderir.OutputDithered:
+		return value{c.constBool(false), shaderir.Type{Main: shaderir.Bool}}
 	case shaderir.TexelAt:
 		return fn.texelAt(args)
 	case shaderir.DiscardF:

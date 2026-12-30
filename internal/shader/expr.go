@@ -564,6 +564,16 @@ func (cs *compileState) parseExpr(block *block, fname string, expr ast.Expr, mar
 					return nil, nil, nil, false
 				}
 				finalType = shaderir.Type{Main: shaderir.Bool}
+			case shaderir.OutputDithered:
+				if len(args) != 0 {
+					cs.addError(argCountErrorPos(e, argPositions, 0), fmt.Sprintf("number of %s's arguments must be 0 but %d", callee.BuiltinFunc, len(args)))
+					return nil, nil, nil, false
+				}
+				if fname == cs.vertexEntry {
+					cs.addError(e.Pos(), fmt.Sprintf("outputDithered is not available in %s", cs.vertexEntry))
+					return nil, nil, nil, false
+				}
+				finalType = shaderir.Type{Main: shaderir.Bool}
 			case shaderir.DiscardF:
 				if len(args) != 0 {
 					cs.addError(argCountErrorPos(e, argPositions, 0), fmt.Sprintf("number of %s's arguments must be 0 but %d", callee.BuiltinFunc, len(args)))

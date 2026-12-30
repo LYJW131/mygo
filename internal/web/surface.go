@@ -102,6 +102,7 @@ func newSurface(w *window) (*surface, error) {
 		log.Printf("mygo: drawing in memory: %v", err)
 		s.ctx2d = s.canvas.Call("getContext", "2d")
 	} else {
+		ctx.SetDisplayP3(matches("(color-gamut: p3)"))
 		s.gl = ctx
 		ctx.Prepare()
 	}
@@ -196,10 +197,27 @@ func (s *surface) listen() {
 		s.on(c, "webglcontextlost", false, func(e js.Value) { e.Call("preventDefault") })
 		s.on(c, "webglcontextrestored", true, func(js.Value) {
 			s.gl.Renew()
+			s.gl.SetDisplayP3(matches("(color-gamut: p3)"))
 			s.gl.Prepare()
 			s.presenter = gl.Presenter{}
 			s.send(platform.SurfaceEvent{Kind: platform.SurfaceRenew})
 		})
+		if js.Global().Get("matchMedia").Type() == js.TypeFunction {
+			mql := js.Global().Call("matchMedia", "(color-gamut: p3)")
+			if mql.Get("addEventListener").Type() == js.TypeFunction {
+				f := js.FuncOf(func(js.Value, []js.Value) any {
+					s.w.b.sync(func() {
+						if !s.closed {
+							s.displayP3Changed()
+						}
+					})
+					return nil
+				})
+				s.funcs = append(s.funcs, f)
+				mql.Call("addEventListener", "change", f)
+				s.global = append(s.global, listener{mql, "change", f})
+			}
+		}
 	}
 
 	// The pointer is the primary one of its kind (isPrimary): the mouse,
@@ -989,6 +1007,21 @@ func (s *surface) focus() {
 	s.input.Call("focus", map[string]any{"preventScroll": true})
 }
 
+// displayP3Changed updates the WebGL drawing buffer color space when the
+// window moves between an sRGB display and a Display P3 display, triggering a
+// full redraw so preserveDrawingBuffer holds no pixels from the old gamut.
+func (s *surface) displayP3Changed() {
+	if s.gl == nil {
+		return
+	}
+	prev := s.gl.DisplayP3()
+	now := s.gl.SetDisplayP3(matches("(color-gamut: p3)"))
+	if now != prev {
+		s.send(platform.SurfaceEvent{Kind: platform.SurfaceResize})
+		s.RequestFrame()
+	}
+}
+
 // measure takes the canvas's size and the device pixel ratio, and tells the
 // content when they changed.
 func (s *surface) measure() bool {
@@ -1002,10 +1035,29 @@ func (s *surface) measure() bool {
 	return true
 }
 
-// pixels returns the size of frames, as package ui computes it.
-func (s *surface) pixels() (int, int) {
-	return platform.FramePixels(float32(s.width), float32(s.height), float32(s.scale))
+// pixels returns the canvas's device-pixel size, matching the browser's
+// nearest-pixel viewport rounding so fractional devicePixelRatio scales avoid
+// a 1px bilinear stretch that softens glyphs and cancels high-frequency
+// gradient dithering.
+func surfacePixels(width, height, scale float64) (int, int) {
+	w := int(math.Round(width * scale))
+	h := int(math.Round(height * scale))
+	if width > 0 && w < 1 {
+		w = 1
+	}
+	if height > 0 && h < 1 {
+		h = 1
+	}
+	return w, h
 }
+
+func (s *surface) pixels() (int, int) {
+	return surfacePixels(s.width, s.height, s.scale)
+}
+
+func (s *surface) PixelSize() (int, int) { return s.pixels() }
+
+var _ platform.PixelSizeSurface = (*surface)(nil)
 
 // drawFrame handles a frame of the browser's, when the content asked for
 // one, with the canvas as large as the frame and WebGL's context current.
@@ -1025,11 +1077,17 @@ func (s *surface) drawFrame() {
 			return
 		}
 	}
-	s.measure()
+	measured := s.measure()
 	pw, ph := s.pixels()
 	if s.canvas.Get("width").Int() != pw || s.canvas.Get("height").Int() != ph {
 		s.canvas.Set("width", pw)
 		s.canvas.Set("height", ph)
+		if s.gl != nil {
+			s.gl.ApplyColorSpace()
+		}
+		if !measured {
+			s.send(platform.SurfaceEvent{Kind: platform.SurfaceResize})
+		}
 	}
 	s.send(platform.SurfaceEvent{Kind: platform.SurfaceFrame})
 	if s.firstFrame {

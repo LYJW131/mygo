@@ -35,6 +35,54 @@ void main() {
 
 #endif
 
+#if defined(OPAQUE_FRAGMENT) || defined(BLIT_FRAGMENT)
+
+uniform int uDisplayP3;
+
+vec3 toLinear(vec3 c) {
+	return mix(pow((max(c, vec3(0.0)) + 0.055) / 1.055, vec3(2.4)), c / 12.92, lessThanEqual(c, vec3(0.04045)));
+}
+
+vec3 toSRGB(vec3 c) {
+	return mix(1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, c * 12.92,
+			   lessThanEqual(c, vec3(0.0031308)));
+}
+
+vec3 srgbToP3RGB(vec3 s) {
+	if (s.r == s.g && s.g == s.b) {
+		return s;
+	}
+	vec3 l = toLinear(s);
+	vec3 p = vec3(0.8224621 * l.r + 0.1775379 * l.g,
+				  0.0331941 * l.r + 0.9668059 * l.g,
+				  0.0170827 * l.r + 0.0723974 * l.g + 0.9105199 * l.b);
+	return toSRGB(clamp(p, 0.0, 1.0));
+}
+
+vec4 srgbToP3Premul(vec4 c) {
+	if (c.a <= 0.0) {
+		return vec4(0.0);
+	}
+	return vec4(srgbToP3RGB(clamp(c.rgb / c.a, 0.0, 1.0)) * c.a, c.a);
+}
+
+vec4 p3ToSrgbPremul(vec4 c) {
+	if (c.a <= 0.0) {
+		return vec4(0.0);
+	}
+	vec3 u = clamp(c.rgb / c.a, 0.0, 1.0);
+	if (u.r == u.g && u.g == u.b) {
+		return vec4(u * c.a, c.a);
+	}
+	vec3 l = toLinear(u);
+	vec3 s = vec3(1.2249401 * l.r - 0.2249401 * l.g,
+				  -0.0420569 * l.r + 1.0420569 * l.g,
+				  -0.0196376 * l.r - 0.0786361 * l.g + 1.0982737 * l.b);
+	return vec4(toSRGB(clamp(s, 0.0, 1.0)) * c.a, c.a);
+}
+
+#endif
+
 #ifdef OPAQUE_FRAGMENT
 
 flat in vec4 vColor;
@@ -42,7 +90,7 @@ flat in vec4 vColor;
 out vec4 fragColor;
 
 void main() {
-	fragColor = vColor;
+	fragColor = uDisplayP3 != 0 ? vec4(srgbToP3RGB(vColor.rgb), vColor.a) : vColor;
 }
 
 #endif
@@ -86,11 +134,18 @@ in vec2 vTex;
 flat in vec4 vClamp;
 
 uniform sampler2D uImage;
+uniform int uImageP3;
 
 out vec4 fragColor;
 
 void main() {
-	fragColor = texture(uImage, clamp(vTex, vClamp.xy, vClamp.zw));
+	vec4 c = texture(uImage, clamp(vTex, vClamp.xy, vClamp.zw));
+	if (uDisplayP3 != 0 && uImageP3 == 0) {
+		c = srgbToP3Premul(c);
+	} else if (uDisplayP3 == 0 && uImageP3 != 0) {
+		c = p3ToSrgbPremul(c);
+	}
+	fragColor = c;
 }
 
 #endif
@@ -180,7 +235,18 @@ float blitClip() {
 
 void main() {
 	vec4 res = texture(uImage, clamp(vPoint.zw, vClamp.xy, vClamp.zw));
-	fragColor = tint(res, vColor) * blitClip() * vOpacity;
+	if (uImageP3 != 0) {
+		if (uDisplayP3 == 0) {
+			res = p3ToSrgbPremul(res);
+		}
+		if (vColor != vec4(1.0)) {
+			vec4 tc = uDisplayP3 != 0 ? vec4(srgbToP3RGB(vColor.rgb), vColor.a) : vColor;
+			res = tint(res, tc);
+		}
+	} else {
+		res = toOutput(tint(res, vColor));
+	}
+	fragColor = res * blitClip() * vOpacity;
 }
 
 #endif
@@ -304,10 +370,24 @@ float xfImageClip() {
 
 void main() {
 	vec4 res = texture(uImage, clamp(vPoint.zw, vClamp.xy, vClamp.zw));
-	if ((vFlags & 4u) != 0u) {
-		res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
+	if (uImageP3 != 0) {
+		if ((vFlags & 4u) != 0u) {
+			res = p3ToSrgbPremul(res);
+			res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
+		} else if (uDisplayP3 == 0) {
+			res = p3ToSrgbPremul(res);
+		}
+		if (vColor != vec4(1.0)) {
+			vec4 tc = uDisplayP3 != 0 ? vec4(srgbToP3RGB(vColor.rgb), vColor.a) : vColor;
+			res = tint(res, tc);
+		}
+		res *= affineCoverage(vPoint.xy, vRect, vRadii);
+	} else {
+		if ((vFlags & 4u) != 0u) {
+			res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
+		}
+		res = toOutput(tint(res, vColor)) * affineCoverage(vPoint.xy, vRect, vRadii);
 	}
-	res = tint(res, vColor) * affineCoverage(vPoint.xy, vRect, vRadii);
 	fragColor = res * xfImageClip() * vOpacity;
 }
 
@@ -516,7 +596,7 @@ float classClip() {
 void main() {
 	vec2 p = vPoint.xy;
 #if CLASSES == 2
-	vec4 res = premul(vColor) * rectCoverage(p, vRect, vRadii);
+	vec4 res = toOutput(premul(vColor)) * rectCoverage(p, vRect, vRadii);
 	fragColor = res * classClip();
 #else
 #if GLYPH || SUBPIXEL || IMAGE
@@ -531,7 +611,7 @@ void main() {
 	// and Firefox WebGL 2, as in shader.glsl.
 #if PLAIN
 	if (kind < 0.5) {
-		vec4 res = premul(vColor) * rectCoverage(p, vRect, vRadii);
+		vec4 res = toOutput(premul(vColor)) * rectCoverage(p, vRect, vRadii);
 		fragColor = res * clip * vOpacity;
 #if SUBPIXEL && defined(DUAL)
 		fragAlpha = fragColor.aaaa;
@@ -547,7 +627,7 @@ void main() {
 		float outer = rectCoverage(p, vRect, vRadii);
 		bool borderPaint = modeOf() > 1.5;
 		vec4 pc = paint(p, vParam, vRect, vColor, vColor2, vGrad);
-		vec4 res = (borderPaint ? premul(vColor) : pc) * outer;
+		vec4 res = (borderPaint ? toOutput(premul(vColor)) : pc) * outer;
 		vec4 bw = vWidths;
 		if (any(greaterThan(bw, vec4(0.0)))) {
 			vec4 ir = vec4(vRect.xy + bw.wx, vRect.zw - bw.yz - bw.wx);
@@ -557,7 +637,8 @@ void main() {
 			if (dashed > 0.5) {
 				bc *= dash(p, vRect, bw);
 			}
-			vec4 b = (borderPaint ? pc * vec4(vBorder.rgb * vBorder.a, vBorder.a) : premul(vBorder)) * bc;
+			vec4 borderCol = toOutput(premul(vBorder));
+			vec4 b = (borderPaint ? pc * borderCol : borderCol) * bc;
 			res = b + res * (1.0 - b.a);
 		}
 		fragColor = res * clip * vOpacity;
@@ -580,7 +661,7 @@ void main() {
 				float corner = max(max(vInner.x, vInner.y), max(vInner.z, vInner.w));
 				hole = sigma > 0.0 ? boxShadow(p, vWidths, sigma, corner) : rectCoverage(p, vWidths, vInner);
 			}
-			res = premul(vColor) * (rectCoverage(p, vRect, vRadii) * (1.0 - hole));
+			res = toOutput(premul(vColor)) * (rectCoverage(p, vRect, vRadii) * (1.0 - hole));
 		} else {
 			float outside = 1.0;
 			if (vWidths.z > 0.0 && vWidths.w > 0.0) {
@@ -591,7 +672,7 @@ void main() {
 				float corner = max(max(vRadii.x, vRadii.y), max(vRadii.z, vRadii.w));
 				s = sigma > 0.0 ? boxShadow(p, vRect, sigma, corner) : rectCoverage(p, vRect, vRadii);
 			}
-			res = premul(vColor) * (s * outside);
+			res = toOutput(premul(vColor)) * (s * outside);
 		}
 		fragColor = res * clip * vOpacity;
 #if SUBPIXEL && defined(DUAL)
@@ -605,7 +686,7 @@ void main() {
 	if (kind > 1.5 && kind < 2.5)
 #endif
 	{
-		vec4 c = premul(vColor);
+		vec4 c = toOutput(premul(vColor));
 		vec4 res = c * textCoverage(texture(uMask, tex).r, unpremul(c), vInner.x, vInner.y, vRadii);
 		fragColor = res * clip * vOpacity;
 #if SUBPIXEL && defined(DUAL)
@@ -616,7 +697,7 @@ void main() {
 #endif
 #if IMAGE
 	if (kind > 2.5 && kind < 3.5) {
-		vec4 res = texture(uColor, tex) * vColor.a;
+		vec4 res = toOutput(texture(uColor, tex)) * vColor.a;
 		fragColor = res * clip * vOpacity;
 #if SUBPIXEL && defined(DUAL)
 		fragAlpha = fragColor.aaaa;
@@ -628,6 +709,7 @@ void main() {
 #endif
 	{
 		vec4 res;
+		float outer = rectCoverage(p, vRect, vRadii);
 		if (modeOf() > 1.5) {
 			float code = modeOf() - 2.0;
 			float gray = code > 7.5 ? 1.0 : 0.0;
@@ -640,13 +722,28 @@ void main() {
 			if (gray > 0.5) {
 				res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
 			}
+			res = toOutput(tint(res, vColor)) * outer;
 		} else {
 			res = sampleImage(uImage, textureSize(uImage, 0), tex, vWidths, vParam, dtex);
-			if (modeOf() > 0.5) {
-				res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
+			if (uImageP3 != 0) {
+				if (modeOf() > 0.5) {
+					res = p3ToSrgbPremul(res);
+					res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
+				} else if (uDisplayP3 == 0) {
+					res = p3ToSrgbPremul(res);
+				}
+				if (vColor != vec4(1.0)) {
+					vec4 tc = uDisplayP3 != 0 ? vec4(srgbToP3RGB(vColor.rgb), vColor.a) : vColor;
+					res = tint(res, tc);
+				}
+				res *= outer;
+			} else {
+				if (modeOf() > 0.5) {
+					res.rgb = vec3(dot(res.rgb, vec3(0.2126, 0.7152, 0.0722)));
+				}
+				res = toOutput(tint(res, vColor)) * outer;
 			}
 		}
-		res = tint(res, vColor) * rectCoverage(p, vRect, vRadii);
 		fragColor = res * clip * vOpacity;
 #if SUBPIXEL && defined(DUAL)
 		fragAlpha = fragColor.aaaa;
@@ -656,7 +753,7 @@ void main() {
 #endif
 #if SUBPIXEL
 	{
-		vec4 c = premul(vColor);
+		vec4 c = toOutput(premul(vColor));
 		vec3 straight = unpremul(c);
 		vec3 a = subpixelCoverage(texture(uColor, tex).rgb, straight, vInner.x, vInner.y, vRadii);
 		vec3 w = a * c.a * clip * vOpacity;

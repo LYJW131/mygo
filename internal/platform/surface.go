@@ -135,6 +135,14 @@ type WideGamutSurface interface {
 	WideGamut() bool
 }
 
+// PixelSizeSurface is a Surface whose backing store size in device pixels
+// follows the host compositor's rounding (such as browsers rounding fractional
+// devicePixelRatio viewports to the nearest device pixel) rather than
+// FramePixels' ceiling.
+type PixelSizeSurface interface {
+	PixelSize() (width, height int)
+}
+
 // GlassPlacement is where a surface shows the system's glass
 // (Surface.PlaceGlass), under its content, in DIPs from its top left.
 type GlassPlacement struct {

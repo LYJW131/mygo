@@ -21,10 +21,15 @@ vec2 framePoint(Effect e, vec2 q) {
 	return h.xy / h.z;
 }
 
-vec3 backdropAt(ivec2 p, ivec2 size) { return texelFetch(uBackdrop, clamp(p, ivec2(0), size - 1), 0).rgb; }
+vec4 backdropAt4(ivec2 p, ivec2 size) { return texelFetch(uBackdrop, clamp(p, ivec2(0), size - 1), 0); }
+
+vec3 backdropAt(ivec2 p, ivec2 size) {
+	vec4 c = backdropAt4(p, size);
+	return uDisplayP3 != 0 ? p3ToSrgbPremul(c).rgb : c.rgb;
+}
 
 // sampleBackdrop returns the backdrop at q, in the frame's pixels,
-// premultiplied, filtered bilinearly from its texels as
+// premultiplied in canonical sRGB, filtered bilinearly from its texels as
 // scene.BackdropImage.Sample does.
 vec3 sampleBackdrop(Effect e, vec2 q) {
 	q = framePoint(e, q);
@@ -33,9 +38,10 @@ vec3 sampleBackdrop(Effect e, vec2 q) {
 	vec2 w = u - f;
 	ivec2 p = ivec2(f);
 	ivec2 size = ivec2(e.area.zw);
-	vec3 top = backdropAt(p, size) * (1.0 - w.x) + backdropAt(p + ivec2(1, 0), size) * w.x;
-	vec3 bot = backdropAt(p + ivec2(0, 1), size) * (1.0 - w.x) + backdropAt(p + ivec2(1, 1), size) * w.x;
-	return top * (1.0 - w.y) + bot * w.y;
+	vec4 top = backdropAt4(p, size) * (1.0 - w.x) + backdropAt4(p + ivec2(1, 0), size) * w.x;
+	vec4 bot = backdropAt4(p + ivec2(0, 1), size) * (1.0 - w.x) + backdropAt4(p + ivec2(1, 1), size) * w.x;
+	vec4 c = top * (1.0 - w.y) + bot * w.y;
+	return uDisplayP3 != 0 ? p3ToSrgbPremul(c).rgb : c.rgb;
 }
 
 // effect
@@ -54,6 +60,11 @@ void main() {
 	float cov = glyph && aa < 0.5 ? 1.0 : localCoverage(p, vRect, glyph ? vec4(0.0) : vRadii, aa, fr);
 	if (glyph) {
 		cov *= textCoverage(sampleLocal(uMask, textureSize(uMask, 0), vPoint.zw, vWidths, aa).r, unpremul(c), vInner.x, vInner.y, vRadii);
+	}
+	if (uDisplayP3 != 0) {
+		c = srgbToP3Premul(c);
+		vec2 dp = vec2(gl_FragCoord.x, uSize.y - gl_FragCoord.y);
+		c = dither8(c, e.area.z > 0.0 ? dp.yx + vec2(73.0, 31.0) : dp + vec2(19.0, 47.0));
 	}
 	fragColor = c * (cov * clipCoverage() * vOpacity);
 #ifdef DUAL
