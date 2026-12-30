@@ -83,6 +83,13 @@ type Func struct {
 	OutParams []Type
 	Return    Type
 	Block     *Block
+	// SampleImage, when non-zero (1-based texture index), marks a bridge
+	// helper (image0Sample..image3Sample) whose logical pixel bounds live in
+	// Uniforms[SampleSizesUniform][SampleImage-1]. GLSL backends whose
+	// samplers configure linear filtering and clamp-to-edge lower this to
+	// hardware texture() sampling instead of 4-tap texelFetch.
+	SampleImage        int
+	SampleSizesUniform int
 }
 
 // VertexFunc takes pseudo params, and the number is len(attributes) + len(varyings) + 1.

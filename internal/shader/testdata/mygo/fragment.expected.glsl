@@ -37,23 +37,15 @@ float F4(void) {
 }
 
 vec4 F12(in vec2 l0) {
-	vec2 l1 = vec2(0);
-	vec2 l2 = vec2(0);
-	vec2 l3 = vec2(0);
-	vec2 l4 = vec2(0);
-	vec4 l5 = vec4(0);
-	vec4 l6 = vec4(0);
-	vec4 l7 = vec4(0);
-	vec4 l8 = vec4(0);
-	l1 = (l0) - (5.0000000000e-01);
-	l2 = floor(l1);
-	l3 = (l1) - (l2);
-	l4 = ((U0)[0]) - (1.0);
-	l5 = texelFetch(T0, flipRows(ivec2(floor(clamp(l2, vec2(0.0), l4))), flipRowsOf[0]), 0);
-	l6 = texelFetch(T0, flipRows(ivec2(floor(clamp((l2) + (vec2(1.0, 0.0)), vec2(0.0), l4))), flipRowsOf[0]), 0);
-	l7 = texelFetch(T0, flipRows(ivec2(floor(clamp((l2) + (vec2(0.0, 1.0)), vec2(0.0), l4))), flipRowsOf[0]), 0);
-	l8 = texelFetch(T0, flipRows(ivec2(floor(clamp((l2) + (vec2(1.0)), vec2(0.0), l4))), flipRowsOf[0]), 0);
-	return mix(mix(l5, l6, (l3).x), mix(l7, l8, (l3).x), (l3).y);
+	vec2 l1 = U0[0];
+	if (l1.x <= 0.0 || l1.y <= 0.0) {
+		return vec4(0.0);
+	}
+	vec2 l2 = clamp(l0, vec2(0.5), max(l1 - vec2(0.5), vec2(0.5)));
+	if (flipRowsOf[0] > 0) {
+		l2.y = float(flipRowsOf[0]) - l2.y;
+	}
+	return texture(T0, l2 / vec2(textureSize(T0, 0)));
 }
 
 vec4 F22(in vec4 l0, in vec2 l1) {

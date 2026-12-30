@@ -447,3 +447,63 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		}
 	}
 }
+
+// TestOpenGLImageSampleEmptyAndCanvas checks that hardware texture() lowering
+// of image*Sample handles unbound zero-size images without NaN and matches the
+// CPU renderer when sampling a flipped 4x4 FBO canvas across clamped edges.
+func TestOpenGLImageSampleEmptyAndCanvas(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	s := MustCompile(`package main
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	// image0 is unbound (zero size -> must return transparent black without NaN);
+	// image1 is a 4x4 FBO canvas sampled with out-of-bounds clamping and smooth UV.
+	u := (pos / rectSize() * 6.0) - vec2(1.0)
+	return image0Sample(pos) + image1Sample(u)
+}
+`)
+	canvas := scene.NewCanvas(4, 4)
+	canvas.Scene.Ops = []scene.Op{
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 0, W: 2, H: 2}, Color: scene.Color{R: 220, G: 40, B: 30, A: 255}},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 2, Y: 0, W: 2, H: 2}, Color: scene.Color{R: 30, G: 200, B: 70, A: 255}},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 2, W: 2, H: 2}, Color: scene.Color{R: 40, G: 90, B: 230, A: 255}},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 2, Y: 2, W: 2, H: 2}, Color: scene.Color{R: 235, G: 185, B: 35, A: 255}},
+	}
+	canvas.Changed()
+
+	sc := &scene.Scene{
+		Width: 64, Height: 64,
+		Clear:    scene.Color{R: 16, G: 18, B: 24, A: 255},
+		Canvases: []*scene.Image{canvas},
+	}
+	r := scene.Rect{W: 64, H: 64}
+	words := make([]uint32, s.words)
+	f := func(i int, v float32) { words[i] = math.Float32bits(v) }
+	// Slot 0 intentionally nil (zero size); slot 1 is the 4x4 canvas.
+	f(2*1, float32(canvas.W))
+	f(2*1+1, float32(canvas.H))
+	f(scaleWord-2, r.W)
+	f(scaleWord-1, r.H)
+	f(scaleWord, 1)
+	sc.Ops = append(sc.Ops, scene.Op{Kind: scene.OpEffect, Rect: r, Start: 0})
+	sc.Effects = append(sc.Effects, scene.EffectOp{Effect: s.fx, Uniforms: words, Images: [4]*scene.Image{nil, canvas}})
+
+	for _, es := range []bool{false, true} {
+		o, err := gl.NewOffscreen(es, sc.Width, sc.Height)
+		if err != nil {
+			t.Skip(err)
+		}
+		pix, err := o.Render(sc)
+		o.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := "ui-shader-gl-sample-empty-canvas"
+		if es {
+			name += "-es"
+		}
+		gputest.Compare(t, name, pix, sc.Width*4, sc)
+	}
+}

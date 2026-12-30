@@ -177,3 +177,47 @@ func TestNoEntry(t *testing.T) {
 		t.Error("a shader without Fragment compiled")
 	}
 }
+
+// image*Sample lowers to hardware texture() in GLSL (avoiding ANGLE D3D11 +
+// NVIDIA dynamic 4-tap texelFetch/Load collapse) with zero-size guard, FBO row
+// flip, textureSize scaling for oversized backdrop textures, and single-tap P3
+// decoding, while image*At keeps exact texelFetch.
+func TestImageSampleHardwareTextureGLSL(t *testing.T) {
+	src := `package main
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	a := image0Sample(pos)
+	b := image1Sample(pos)
+	c := backdropSample(pos)
+	d := image0At(pos)
+	return a + b + c + d
+}
+`
+	p, err := shader.CompileFragment([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := glsl.Fragment(p, "shaderFragment", glsl.Options{
+		FlipY:    "true",
+		FlipRows: "uShaderFlipRows",
+		DecodeP3: "uShaderP3",
+		Instance: shader.InstanceUniform,
+	})
+	for _, want := range []string{
+		"if (l1.x <= 0.0 || l1.y <= 0.0)",
+		"decodeShaderTexel(texture(T0, l2 / vec2(textureSize(T0, 0))), uShaderP3[0])",
+		"decodeShaderTexel(texture(T1, l2 / vec2(textureSize(T1, 0))), uShaderP3[1])",
+		"decodeShaderTexel(texture(T2, l2 / vec2(textureSize(T2, 0))), uShaderP3[2])",
+		"if (uShaderFlipRows[0] > 0)",
+		"if (uShaderFlipRows[1] > 0)",
+		"texelFetch(T0,",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in GLSL:\n%s", want, got)
+		}
+	}
+	// Only image0At should emit texelFetch (1 occurrence, not 4+ per sample helper).
+	if n := strings.Count(got, "texelFetch("); n != 1 {
+		t.Errorf("texelFetch count = %d, want 1 (only image0At):\n%s", n, got)
+	}
+}

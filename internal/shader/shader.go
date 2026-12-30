@@ -536,7 +536,18 @@ func (cs *compileState) parse(f *ast.File) {
 		return
 	}
 
+	sizeUniform := slices.Index(cs.ir.UniformNames, ImageSizesUniform)
 	for _, f := range cs.funcs {
+		if sizeUniform >= 0 && cs.inInternalRegion(f.pos) &&
+			len(f.ir.InParams) == 1 && f.ir.InParams[0].Main == shaderir.Vec2 &&
+			len(f.ir.OutParams) == 0 && f.ir.Return.Main == shaderir.Vec4 {
+			if rest, ok := strings.CutPrefix(f.name, "image"); ok {
+				if digits, ok := strings.CutSuffix(rest, "Sample"); ok && len(digits) == 1 && digits[0] >= '0' && int(digits[0]-'0') < cs.ir.TextureCount {
+					f.ir.SampleImage = int(digits[0]-'0') + 1
+					f.ir.SampleSizesUniform = sizeUniform
+				}
+			}
+		}
 		cs.ir.Funcs = append(cs.ir.Funcs, f.ir)
 	}
 }

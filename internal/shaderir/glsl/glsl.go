@@ -406,6 +406,30 @@ func (c *compileContext) function(p *shaderir.Program, f *shaderir.Func, prototy
 		return lines
 	}
 	lines = append(lines, fmt.Sprintf("%s {", sig))
+	if c.library && f.SampleImage > 0 && f.SampleImage <= p.TextureCount && f.SampleSizesUniform >= 0 && f.SampleSizesUniform < len(p.Uniforms) {
+		tex := f.SampleImage - 1
+		lines = append(lines,
+			fmt.Sprintf("\tvec2 l1 = U%d[%d];", f.SampleSizesUniform, tex),
+			"\tif (l1.x <= 0.0 || l1.y <= 0.0) {",
+			"\t\treturn vec4(0.0);",
+			"\t}",
+			"\tvec2 l2 = clamp(l0, vec2(0.5), max(l1 - vec2(0.5), vec2(0.5)));",
+		)
+		if c.flipRows != "" {
+			lines = append(lines,
+				fmt.Sprintf("\tif (%s[%d] > 0) {", c.flipRows, tex),
+				fmt.Sprintf("\t\tl2.y = float(%s[%d]) - l2.y;", c.flipRows, tex),
+				"\t}",
+			)
+		}
+		sample := fmt.Sprintf("texture(T%d, l2 / vec2(textureSize(T%d, 0)))", tex, tex)
+		if c.decodeP3 != "" {
+			sample = fmt.Sprintf("decodeShaderTexel(%s, %s[%d])", sample, c.decodeP3, tex)
+		}
+		lines = append(lines, fmt.Sprintf("\treturn %s;", sample))
+		lines = append(lines, "}")
+		return lines
+	}
 	lines = append(lines, c.block(p, f.Block, f.Block, 0)...)
 	lines = append(lines, "}")
 
