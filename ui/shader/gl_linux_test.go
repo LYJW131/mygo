@@ -447,3 +447,140 @@ func Fragment(dst vec4, pos vec2) vec4 {
 		}
 	}
 }
+
+// TestOpenGLImageSampleEmptyAndCanvas checks that hardware texture() lowering
+// of image*Sample handles unbound zero-size images without NaN and matches the
+// CPU renderer when sampling a flipped 4x4 FBO canvas across clamped edges.
+func TestOpenGLImageSampleEmptyAndCanvas(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	s := MustCompile(`package main
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	// image0 is unbound (zero size -> must return transparent black without NaN);
+	// image1 is a 4x4 FBO canvas sampled with out-of-bounds clamping and smooth UV.
+	u := (pos / rectSize() * 6.0) - vec2(1.0)
+	return image0Sample(pos) + image1Sample(u)
+}
+`)
+	canvas := scene.NewCanvas(4, 4)
+	canvas.Scene.Ops = []scene.Op{
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 0, W: 2, H: 2}, Color: scene.Color{R: 220, G: 40, B: 30, A: 255}},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 2, Y: 0, W: 2, H: 2}, Color: scene.Color{R: 30, G: 200, B: 70, A: 255}},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 2, W: 2, H: 2}, Color: scene.Color{R: 40, G: 90, B: 230, A: 255}},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 2, Y: 2, W: 2, H: 2}, Color: scene.Color{R: 235, G: 185, B: 35, A: 255}},
+	}
+	canvas.Changed()
+
+	sc := &scene.Scene{
+		Width: 64, Height: 64,
+		Clear:    scene.Color{R: 16, G: 18, B: 24, A: 255},
+		Canvases: []*scene.Image{canvas},
+	}
+	r := scene.Rect{W: 64, H: 64}
+	words := make([]uint32, s.words)
+	f := func(i int, v float32) { words[i] = math.Float32bits(v) }
+	// Slot 0 intentionally nil (zero size); slot 1 is the 4x4 canvas.
+	f(2*1, float32(canvas.W))
+	f(2*1+1, float32(canvas.H))
+	f(scaleWord-2, r.W)
+	f(scaleWord-1, r.H)
+	f(scaleWord, 1)
+	sc.Ops = append(sc.Ops, scene.Op{Kind: scene.OpEffect, Rect: r, Start: 0})
+	sc.Effects = append(sc.Effects, scene.EffectOp{Effect: s.fx, Uniforms: words, Images: [4]*scene.Image{nil, canvas}})
+
+	for _, es := range []bool{false, true} {
+		o, err := gl.NewOffscreen(es, sc.Width, sc.Height)
+		if err != nil {
+			t.Skip(err)
+		}
+		pix, err := o.Render(sc)
+		o.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := "ui-shader-gl-sample-empty-canvas"
+		if es {
+			name += "-es"
+		}
+		gputest.Compare(t, name, pix, sc.Width*4, sc)
+	}
+}
+
+// TestOpenGLDisplayP3ImageSampleMatchesPerTexelDecode verifies that sampling a
+// Display P3 FBO canvas between saturated primaries (red/green boundary) decodes
+// each texel to canonical sRGB before bilinear interpolation, matching
+// mix(image1At(...), image1At(...), 0.5) on both OpenGL Core and OpenGL ES.
+func TestOpenGLDisplayP3ImageSampleMatchesPerTexelDecode(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	s := MustCompile(`package main
+
+func Fragment(dst vec4, pos vec2) vec4 {
+	if pos.x < rectSize().x*0.5 {
+		return image1Sample(vec2(2.0, 2.5))
+	}
+	return mix(image1At(vec2(1.5, 2.5)), image1At(vec2(2.5, 2.5)), 0.5)
+}
+`)
+	canvas := scene.NewCanvas(4, 4)
+	canvas.Scene.Ops = []scene.Op{
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 0, Y: 0, W: 2, H: 4}, Color: scene.Color{R: 255, G: 0, B: 0, A: 255}},
+		{Kind: scene.OpFill, Rect: scene.Rect{X: 2, Y: 0, W: 2, H: 4}, Color: scene.Color{R: 0, G: 255, B: 0, A: 255}},
+	}
+	canvas.Changed()
+
+	sc := &scene.Scene{
+		Width: 32, Height: 16,
+		Clear:    scene.Color{R: 0, G: 0, B: 0, A: 255},
+		Canvases: []*scene.Image{canvas},
+	}
+	r := scene.Rect{W: 32, H: 16}
+	words := make([]uint32, s.words)
+	f := func(i int, v float32) { words[i] = math.Float32bits(v) }
+	f(2*1, float32(canvas.W))
+	f(2*1+1, float32(canvas.H))
+	f(scaleWord-2, r.W)
+	f(scaleWord-1, r.H)
+	f(scaleWord, 1)
+	sc.Ops = append(sc.Ops, scene.Op{Kind: scene.OpEffect, Rect: r, Start: 0})
+	sc.Effects = append(sc.Effects, scene.EffectOp{Effect: s.fx, Uniforms: words, Images: [4]*scene.Image{nil, canvas}})
+
+	for _, es := range []bool{false, true} {
+		o, err := gl.NewOffscreen(es, sc.Width, sc.Height)
+		if err != nil {
+			t.Skip(err)
+		}
+		ren, err := gl.New()
+		if err != nil {
+			o.Release()
+			t.Fatal(err)
+		}
+		ren.SetDisplayP3(true)
+		err = ren.Render(sc)
+		var pix []byte
+		if err == nil {
+			pix, err = gl.ReadFramebuffer(sc.Width, sc.Height)
+		}
+		ren.Release()
+		o.Release()
+		if err != nil {
+			t.Fatal(err)
+		}
+		leftOff := (8*sc.Width + 8) * 4
+		rightOff := (8*sc.Width + 24) * 4
+		got := [4]byte(pix[leftOff : leftOff+4])
+		want := [4]byte(pix[rightOff : rightOff+4])
+		for c := range 4 {
+			d := int(got[c]) - int(want[c])
+			if d < 0 {
+				d = -d
+			}
+			if d > 1 {
+				t.Fatalf("es=%v Display P3 image1Sample BGRA = %v, want per-texel decode reference %v (diff %d > 1)", es, got, want, d)
+			}
+		}
+	}
+}
