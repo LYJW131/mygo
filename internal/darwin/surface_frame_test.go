@@ -185,12 +185,14 @@ var (
 	testStyleWindowOnce  sync.Once
 	testStyleWindowClass id
 	testStyleMask        uint
+	testOcclusionState   int
 )
 
 func testStyleWindow() id {
 	testStyleWindowOnce.Do(func() {
 		testStyleWindowClass = classDef("MyGoTestStyleWindow", "NSObject", nil, []objc.MethodDef{
 			method("styleMask", func(id, objc.SEL) uint { return testStyleMask }),
+			method("occlusionState", func(id, objc.SEL) int { return testOcclusionState }),
 		})
 	})
 	return send(testStyleWindowClass, "new")
@@ -279,14 +281,98 @@ func TestUpdateLayerFullScreen(t *testing.T) {
 // tickHandler is a window handler that records the frames it is sent.
 type tickHandler struct {
 	platform.WindowHandler
-	did *[]string
+	did     *[]string
+	onFrame func()
 }
 
 func (h *tickHandler) SurfaceEvent(ev platform.SurfaceEvent) bool {
 	if ev.Kind == platform.SurfaceFrame {
 		*h.did = append(*h.did, "frame")
+		if h.onFrame != nil {
+			h.onFrame()
+		}
 	}
 	return false
+}
+
+// TestFullScreenFrameNotOccluded checks that a window's first frame on its
+// way into or out of full screen is not reported occluded even when AppKit's
+// occlusionState still reports not visible (as right after another
+// full-screen transition, before windowDidChangeOcclusionState: arrives),
+// while ordinary occluded frames and ordered-out windows stay occluded.
+func TestFullScreenFrameNotOccluded(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	load()
+	if objc.GetClass("MyGoSurfaceView") == 0 {
+		registerSurfaceClass()
+	}
+	backend := theBackend
+	defer func() { theBackend = backend }()
+	withPool(func() {
+		view := send(send(class("MyGoSurfaceView"), "alloc"), "init")
+		defer release(view)
+		root, layer := send(class("CALayer"), "layer"), send(class("CAMetalLayer"), "layer")
+		send(root, "addSublayer:", uintptr(layer))
+		send(view, "setLayer:", uintptr(root))
+		send(layer, "setPresentsWithTransaction:", 1)
+
+		win := testStyleWindow()
+		defer release(win)
+		defer func() { testStyleMask, testOcclusionState = 0, 0 }()
+
+		var did []string
+		var occludedDuring bool
+		b := &Backend{bySurface: map[id]*surface{}}
+		var s *surface
+		h := &tickHandler{
+			did:     &did,
+			onFrame: func() { occludedDuring = s.Occluded() },
+		}
+		w := &window{b: b, win: win, h: h}
+		s = &surface{w: w, view: view}
+		b.bySurface[view], theBackend = s, b
+
+		for _, tc := range []struct {
+			name         string
+			lastFS       bool
+			nowFS        bool
+			resized      bool
+			orderedOut   bool
+			wantOccluded bool
+		}{
+			{"entering full screen while occluded", false, true, true, false, false},
+			{"leaving full screen while occluded", true, false, true, false, false},
+			{"ordinary frame while occluded stays occluded", false, false, false, false, true},
+			{"ordered-out window stays occluded", false, true, true, true, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				did = nil
+				occludedDuring = false
+				testOcclusionState = 0
+				s.inFullScreen = tc.lastFS
+				if tc.nowFS {
+					testStyleMask = styleFullScreen
+				} else {
+					testStyleMask = 0
+				}
+				w.orderedOut = tc.orderedOut
+				s.resized = tc.resized
+				s.framePass = caPass - 1
+
+				send(view, "updateLayer")
+				if !slices.Equal(did, []string{"frame"}) {
+					t.Fatalf("updateLayer did=%v, want [frame]", did)
+				}
+				if occludedDuring != tc.wantOccluded {
+					t.Errorf("Occluded() during SurfaceFrame = %v, want %v", occludedDuring, tc.wantOccluded)
+				}
+				if !s.Occluded() {
+					t.Errorf("Occluded() after updateLayer = false, want true")
+				}
+			})
+		}
+	})
 }
 
 func TestShouldUseBgDisplayLink(t *testing.T) {

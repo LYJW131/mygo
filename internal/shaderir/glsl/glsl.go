@@ -406,69 +406,68 @@ func (c *compileContext) function(p *shaderir.Program, f *shaderir.Func, prototy
 		return lines
 	}
 	lines = append(lines, fmt.Sprintf("%s {", sig))
-	if c.library && f.SampleImage > 0 && f.SampleImage <= p.TextureCount && f.SampleSizesUniform >= 0 && f.SampleSizesUniform < len(p.Uniforms) {
-		tex := f.SampleImage - 1
+	if c.library && f.LinearSample != nil {
+		ls := f.LinearSample
 		lines = append(lines,
-			fmt.Sprintf("\tvec2 l1 = U%d[%d];", f.SampleSizesUniform, tex),
-			"\tif (l1.x <= 0.0 || l1.y <= 0.0) {",
+			fmt.Sprintf("\tvec2 size = (U%d)[%d];", ls.SizeUniform, ls.Texture),
+			fmt.Sprintf("\tvec2 ts = vec2(textureSize(T%d, 0));", ls.Texture),
+			"\tif (any(lessThanEqual(min(size, ts), vec2(0.0)))) {",
 			"\t\treturn vec4(0.0);",
 			"\t}",
 		)
 		if c.decodeP3 != "" {
 			lines = append(lines,
-				fmt.Sprintf("\tvec2 l2 = vec2(textureSize(T%d, 0));", tex),
-				fmt.Sprintf("\tif (%s[%d] != 0) {", c.decodeP3, tex),
-				"\t\tvec2 l3 = l0 - vec2(0.5);",
-				"\t\tvec2 l4 = floor(l3);",
-				"\t\tvec2 l5 = l3 - l4;",
-				"\t\tvec2 l6 = max(l1 - vec2(1.0), vec2(0.0));",
-				"\t\tvec2 l7 = clamp(l4, vec2(0.0), l6) + vec2(0.5);",
-				"\t\tvec2 l8 = clamp(l4 + vec2(1.0, 0.0), vec2(0.0), l6) + vec2(0.5);",
-				"\t\tvec2 l9 = clamp(l4 + vec2(0.0, 1.0), vec2(0.0), l6) + vec2(0.5);",
-				"\t\tvec2 l10 = clamp(l4 + vec2(1.0), vec2(0.0), l6) + vec2(0.5);",
+				fmt.Sprintf("\tif (%s[%d] != 0) {", c.decodeP3, ls.Texture),
+				"\t\tvec2 p = l0 - vec2(0.5);",
+				"\t\tvec2 p0 = floor(p);",
+				"\t\tvec2 f = p - p0;",
+				"\t\tvec2 lim = max(size - vec2(1.0), vec2(0.0));",
+				"\t\tvec2 q00 = clamp(p0, vec2(0.0), lim) + vec2(0.5);",
+				"\t\tvec2 q10 = clamp(p0 + vec2(1.0, 0.0), vec2(0.0), lim) + vec2(0.5);",
+				"\t\tvec2 q01 = clamp(p0 + vec2(0.0, 1.0), vec2(0.0), lim) + vec2(0.5);",
+				"\t\tvec2 q11 = clamp(p0 + vec2(1.0), vec2(0.0), lim) + vec2(0.5);",
 			)
 			if c.flipRows != "" {
 				lines = append(lines,
-					fmt.Sprintf("\t\tif (%s[%d] > 0) {", c.flipRows, tex),
-					fmt.Sprintf("\t\t\tfloat l11 = float(%s[%d]);", c.flipRows, tex),
-					"\t\t\tl7.y = l11 - l7.y;",
-					"\t\t\tl8.y = l11 - l8.y;",
-					"\t\t\tl9.y = l11 - l9.y;",
-					"\t\t\tl10.y = l11 - l10.y;",
+					fmt.Sprintf("\t\tint fh = %s[%d];", c.flipRows, ls.Texture),
+					"\t\tif (fh > 0) {",
+					"\t\t\tfloat fhf = float(fh);",
+					"\t\t\tq00.y = fhf - q00.y;",
+					"\t\t\tq10.y = fhf - q10.y;",
+					"\t\t\tq01.y = fhf - q01.y;",
+					"\t\t\tq11.y = fhf - q11.y;",
 					"\t\t}",
 				)
 			}
 			lines = append(lines,
-				fmt.Sprintf("\t\tvec4 l12 = p3ToSrgbPremul(texture(T%d, l7 / l2));", tex),
-				fmt.Sprintf("\t\tvec4 l13 = p3ToSrgbPremul(texture(T%d, l8 / l2));", tex),
-				fmt.Sprintf("\t\tvec4 l14 = p3ToSrgbPremul(texture(T%d, l9 / l2));", tex),
-				fmt.Sprintf("\t\tvec4 l15 = p3ToSrgbPremul(texture(T%d, l10 / l2));", tex),
-				"\t\treturn mix(mix(l12, l13, l5.x), mix(l14, l15, l5.x), l5.y);",
+				"\t\tvec2 w00 = clamp(min(q00, ts - q00) + 0.5, 0.0, 1.0);",
+				"\t\tvec2 w10 = clamp(min(q10, ts - q10) + 0.5, 0.0, 1.0);",
+				"\t\tvec2 w01 = clamp(min(q01, ts - q01) + 0.5, 0.0, 1.0);",
+				"\t\tvec2 w11 = clamp(min(q11, ts - q11) + 0.5, 0.0, 1.0);",
+				fmt.Sprintf("\t\tvec4 c00 = p3ToSrgbPremul(textureLod(T%d, q00 / ts, 0.0)) * (w00.x * w00.y);", ls.Texture),
+				fmt.Sprintf("\t\tvec4 c10 = p3ToSrgbPremul(textureLod(T%d, q10 / ts, 0.0)) * (w10.x * w10.y);", ls.Texture),
+				fmt.Sprintf("\t\tvec4 c01 = p3ToSrgbPremul(textureLod(T%d, q01 / ts, 0.0)) * (w01.x * w01.y);", ls.Texture),
+				fmt.Sprintf("\t\tvec4 c11 = p3ToSrgbPremul(textureLod(T%d, q11 / ts, 0.0)) * (w11.x * w11.y);", ls.Texture),
+				"\t\treturn mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);",
 				"\t}",
-				"\tvec2 l3 = clamp(l0, vec2(0.5), max(l1 - vec2(0.5), vec2(0.5)));",
 			)
-			if c.flipRows != "" {
-				lines = append(lines,
-					fmt.Sprintf("\tif (%s[%d] > 0) {", c.flipRows, tex),
-					fmt.Sprintf("\t\tl3.y = float(%s[%d]) - l3.y;", c.flipRows, tex),
-					"\t}",
-				)
-			}
-			lines = append(lines, fmt.Sprintf("\treturn texture(T%d, l3 / l2);", tex))
-		} else {
-			lines = append(lines,
-				"\tvec2 l2 = clamp(l0, vec2(0.5), max(l1 - vec2(0.5), vec2(0.5)));",
-			)
-			if c.flipRows != "" {
-				lines = append(lines,
-					fmt.Sprintf("\tif (%s[%d] > 0) {", c.flipRows, tex),
-					fmt.Sprintf("\t\tl2.y = float(%s[%d]) - l2.y;", c.flipRows, tex),
-					"\t}",
-				)
-			}
-			lines = append(lines, fmt.Sprintf("\treturn texture(T%d, l2 / vec2(textureSize(T%d, 0)));", tex, tex))
 		}
-		lines = append(lines, "}")
+		lines = append(lines,
+			"\tvec2 q = clamp(l0, vec2(0.5), max(size - 0.5, vec2(0.5)));",
+		)
+		if c.flipRows != "" {
+			lines = append(lines,
+				fmt.Sprintf("\tint fh = %s[%d];", c.flipRows, ls.Texture),
+				"\tif (fh > 0) {",
+				"\t\tq.y = float(fh) - q.y;",
+				"\t}",
+			)
+		}
+		lines = append(lines,
+			"\tvec2 w = clamp(min(q, ts - q) + 0.5, 0.0, 1.0);",
+			fmt.Sprintf("\treturn textureLod(T%d, q / ts, 0.0) * w.x * w.y;", ls.Texture),
+			"}",
+		)
 		return lines
 	}
 	lines = append(lines, c.block(p, f.Block, f.Block, 0)...)

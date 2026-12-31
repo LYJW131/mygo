@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo/internal/scene"
 	"github.com/egoist/mygo/internal/text"
@@ -646,6 +647,8 @@ type Painter struct {
 	// StretchEdgeEffect stretches the layer of what it shows.
 	stretch float32
 	copies  map[*effectState]*effectState
+	// now is the time of what the painter paints, zero for the frame's.
+	now time.Time
 	// at is the element whose Draw function paints.
 	at nodeID
 	// ts is the text style of the text being painted, which painters of
@@ -1543,6 +1546,7 @@ func (p *Painter) paintStretchLayer(
 			opacity: 1,
 			clip:    Rect{W: float32(w) / s, H: float32(h) / s},
 			copies:  p.copies,
+			now:     p.now,
 		}
 		kox, koy := ox-x0/s, oy-y0/s
 		kbox := Rect{box.X - x0/s, box.Y - y0/s, box.W, box.H}

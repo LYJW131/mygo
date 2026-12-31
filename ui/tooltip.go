@@ -527,15 +527,16 @@ func (t *tipState) update() {
 		want, link = 0, -1
 	}
 	// Nothing changed, unless the trigger source (pointer hover vs keyboard
-	// focus) changed for the shown tip or a tip waits that is no longer
-	// wanted, as the pointer left its element before the delay was over.
+	// focus) changed for the shown tip, a tip waits that is no longer
+	// wanted (as the pointer left its element before the delay was over),
+	// or a waiting tip should now show at once (as keyboard focus came to it).
 	if want == t.shown && link == t.link && t.waiting == 0 {
 		if want != 0 {
 			t.l.flags = t.wantFlags(pointer)
 		}
 		return
 	}
-	if want != 0 && want == t.waiting && link == t.waitLink && pointer {
+	if pointer && want != 0 && want == t.waiting && link == t.waitLink {
 		return
 	}
 	shown := t.shown

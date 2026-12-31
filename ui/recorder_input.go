@@ -83,19 +83,23 @@ func (e *engine) clickTarget(s string) (nodeID, error) {
 		return 0, fmt.Errorf("ui: no element labeled %q among %q", s, e.shownTexts())
 	}
 	var plain nodeID
+	var miss clickMiss
 	for _, id := range ids {
 		r := e.shownBox(id)
 		if !e.reachable(r) {
+			miss |= e.unreachableMiss(id, r)
 			continue
 		}
 		if taken, own := e.pageTakes(id, r); taken {
 			if own {
 				return id, nil
 			}
+			miss |= missCovered
 			continue
 		}
 		if _, under := e.hitUnder(r.Center()); under != 0 {
 			if bar, _, _ := e.barAt(under, r.Center()); bar != 0 {
+				miss |= missScrollbar
 				continue
 			}
 		}
@@ -111,11 +115,16 @@ func (e *engine) clickTarget(s string) (nodeID, error) {
 		if want == 0 && got == 0 && plain == 0 {
 			plain = id
 		}
+		if m := e.clipMiss(id, r.Center()); m != 0 {
+			miss |= m
+		} else {
+			miss |= missCovered
+		}
 	}
 	if plain != 0 {
 		return plain, nil
 	}
-	return 0, fmt.Errorf("ui: no element labeled %q takes a click at its middle: another or a scroll bar covers it, it has no size, or it is outside the window", s)
+	return 0, fmt.Errorf("ui: no element labeled %q takes a click at its middle: %s", s, miss)
 }
 
 func (e *engine) rightClickTarget(s string) (nodeID, error) {
@@ -123,15 +132,18 @@ func (e *engine) rightClickTarget(s string) (nodeID, error) {
 	if len(ids) == 0 {
 		return 0, fmt.Errorf("ui: no element labeled %q among %q", s, e.shownTexts())
 	}
+	var miss clickMiss
 	for _, id := range ids {
 		r := e.shownBox(id)
 		if !e.reachable(r) {
+			miss |= e.unreachableMiss(id, r)
 			continue
 		}
 		if taken, own := e.pageTakes(id, r); taken {
 			if own {
 				return id, nil
 			}
+			miss |= missCovered
 			continue
 		}
 		d := e.deepHit(r.Center())
@@ -150,8 +162,13 @@ func (e *engine) rightClickTarget(s string) (nodeID, error) {
 		case want == 0 && e.inside(d, id) && e.pressTarget(d) == e.pressTarget(id):
 			return id, nil
 		}
+		if m := e.clipMiss(id, r.Center()); m != 0 {
+			miss |= m
+		} else {
+			miss |= missCovered
+		}
 	}
-	return 0, fmt.Errorf("ui: no element labeled %q opens its own menu at its middle: another covers it, it has no size, or it is outside the window", s)
+	return 0, fmt.Errorf("ui: no element labeled %q opens its own menu at its middle: %s", s, miss)
 }
 
 func (e *engine) shownTexts() []string {

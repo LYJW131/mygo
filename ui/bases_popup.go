@@ -111,8 +111,9 @@ func (p *popupBase) triggeredBy(el Element) {
 	p.trigger, p.l.anchor = id, id
 	expands(el, p.open.Get)
 	el.OnClick(func() {
-		if !p.open.Peek() && (e.focused == 0 || !e.within(e.focused, id)) {
-			e.setFocus(id, !e.byFinger)
+		if e.tapped {
+			p.toggle(0)
+			return
 		}
 		p.toggle(1)
 	})
@@ -1055,7 +1056,6 @@ func selectBase[T comparable](c *Context, selected *Signal[T], open *Signal[bool
 	p.tabMoves = true
 	trigger := buttonBase(c).Role(RolePopUpButton)
 	p.triggeredBy(trigger)
-	p.l.trigger, p.l.triggerGen = trigger.id, c.e.n(trigger.id).gen
 	p.l.place = Placement{Offset: 4}
 	s := &SelectParts[T]{Trigger: trigger, p: p, selected: selected, items: map[nodeID]T{}, hi: NewSignal[nodeID](0).OwnedWrite()}
 	s.isHi = NewSelector[nodeID](s.hi)
@@ -1073,6 +1073,15 @@ func selectBase[T comparable](c *Context, selected *Signal[T], open *Signal[bool
 func (s *SelectParts[T]) Popup(fn func(panel Element), place ...Placement) {
 	e := s.p.e
 	s.p.popup(RoleListBox, func(panel Element) {
+		if trig := s.Trigger; e.alive(trig.id, trig.gen) &&
+			(e.focused == 0 || !e.within(e.focused, trig.id)) &&
+			e.n(trig.id).flags&(flagFocusable|flagTextInput) != 0 &&
+			e.shown(trig.id) && !e.disabledIn(trig.id, 0) && !e.inert(trig.id) {
+			// A select's options return focus to its trigger on close (and
+			// move Tab from it) even when opened without focusing the trigger
+			// first, as via assistive technology or SelectBaseOpen's signal.
+			s.p.l.ret, s.p.l.retGen = trig.id, trig.gen
+		}
 		clear(s.items)
 		s.hi.Set(0)
 		panel.baseStyle(style.MinWidth(e.n(s.Trigger.id).w))

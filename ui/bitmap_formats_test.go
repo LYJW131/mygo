@@ -3,8 +3,10 @@ package ui
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"image"
 	"image/color"
+	"runtime"
 	"testing"
 
 	"golang.org/x/image/bmp"
@@ -27,6 +29,71 @@ func TestDecodeBitmapOfWebPAndBMP(t *testing.T) {
 	}
 	if b, err = DecodeBitmap(buf.Bytes()); err != nil || b.w != 6 || b.h != 4 || b.img.Pix[4] != 255 {
 		t.Errorf("BMP: %v", err)
+	}
+}
+
+// Oversized WebP/BMP headers and truncated BMP files fail before allocating
+// pixel buffers.
+func TestDecodeBitmapRejectsHugeWebPAndBMP(t *testing.T) {
+	// VP8X + uncompressed ALPH WebP claiming w×h pixels in 40 bytes:
+	// x/image/webp allocates w*h bytes for alpha before hitting EOF.
+	makeWebP := func(w, h uint32) []byte {
+		d := make([]byte, 40)
+		copy(d[0:4], "RIFF")
+		binary.LittleEndian.PutUint32(d[4:8], uint32(len(d)-8))
+		copy(d[8:12], "WEBP")
+		copy(d[12:16], "VP8X")
+		binary.LittleEndian.PutUint32(d[16:20], 10)
+		d[20] = 1 << 4 // alpha bit
+		wm1, hm1 := w-1, h-1
+		d[24], d[25], d[26] = byte(wm1), byte(wm1>>8), byte(wm1>>16)
+		d[27], d[28], d[29] = byte(hm1), byte(hm1>>8), byte(hm1>>16)
+		copy(d[30:34], "ALPH")
+		binary.LittleEndian.PutUint32(d[34:38], 2)
+		d[38] = 0 // uncompressed alpha
+		return d
+	}
+
+	patchBMP := func(w, h uint32) []byte {
+		var buf bytes.Buffer
+		if err := bmp.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+			t.Fatal(err)
+		}
+		d := buf.Bytes()
+		binary.LittleEndian.PutUint32(d[18:22], w)
+		binary.LittleEndian.PutUint32(d[22:26], h)
+		return d
+	}
+
+	cases := []struct {
+		name string
+		data []byte
+	}{
+		{"webp-16384x16384", makeWebP(16384, 16384)},
+		{"webp-8000x8000-short", makeWebP(8000, 8000)},
+		{"bmp-16384x16384", patchBMP(16384, 16384)},
+		{"bmp-8000x8000-short", patchBMP(8000, 8000)},
+	}
+	decoders := map[string]func([]byte) error{
+		"DecodeBitmap":       func(d []byte) error { _, err := DecodeBitmap(d); return err },
+		"DecodeBitmapScaled": func(d []byte) error { _, err := DecodeBitmapScaled(d, 64); return err },
+		"DecodeImage":        func(d []byte) error { _, err := DecodeImage(d); return err },
+	}
+	for _, tc := range cases {
+		for name, decode := range decoders {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				var before, after runtime.MemStats
+				runtime.ReadMemStats(&before)
+				err := decode(tc.data)
+				runtime.ReadMemStats(&after)
+				if err == nil {
+					t.Fatalf("%s(%s): expected error, got nil", name, tc.name)
+				}
+				if alloc := after.TotalAlloc - before.TotalAlloc; alloc > 1<<20 {
+					t.Errorf("%s(%s) allocated %d KB, want under 1024 KB (err: %v)", name, tc.name, alloc>>10, err)
+				}
+			})
+		}
 	}
 }
 

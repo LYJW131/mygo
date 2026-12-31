@@ -708,6 +708,12 @@ func (o Android) packagingProps(props map[string]string) {
 	}
 }
 
+// Gradle inherits mygoKeystore from the environment even when the CLI
+// doesn't set it from android.keystore.
+func (o Android) hasKeystore() bool {
+	return o.Keystore != "" || os.Getenv("ORG_GRADLE_PROJECT_mygoKeystore") != ""
+}
+
 // versionCode is the integer version Google Play orders uploads by.
 func (o Android) versionCode(version string) int {
 	if o.VersionCode > 0 {
@@ -944,8 +950,8 @@ func buildAndroid(c *Config, opts buildOptions, arch string) ([]string, error) {
 		artifacts = append(artifacts, p)
 	}
 	sort.Strings(artifacts)
-	if c.Android.Keystore == "" {
-		warnf("Signed with the debug key: set android.keystore for Google Play")
+	if !c.Android.hasKeystore() {
+		warnf("Android builds default to the debug key: set android.keystore for Google Play")
 	}
 	return artifacts, nil
 }

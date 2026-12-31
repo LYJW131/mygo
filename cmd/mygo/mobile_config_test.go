@@ -879,6 +879,23 @@ func TestAndroidTVBanner(t *testing.T) {
 	}
 }
 
+func TestAndroidHasKeystore(t *testing.T) {
+	for _, tc := range []struct {
+		config, env string
+		want        bool
+	}{
+		{"", "", false},
+		{"upload.jks", "", true},
+		{"", "upload.jks", true},
+	} {
+		t.Setenv("ORG_GRADLE_PROJECT_mygoKeystore", tc.env)
+		a := Android{Keystore: tc.config}
+		if got := a.hasKeystore(); got != tc.want {
+			t.Errorf("keystore %q, Gradle environment %q: got %t, want %t", tc.config, tc.env, got, tc.want)
+		}
+	}
+}
+
 // android.v1Signing reaches the host's Gradle build as a property, which
 // turns the JAR signature on for every signing config.
 func TestAndroidV1Signing(t *testing.T) {

@@ -234,6 +234,14 @@ const (
 // A uniform variable whose name starts with __ can be declared only in the internal region, which is the
 // lines between [InternalRegionBegin] and [InternalRegionEnd]. A source can have at most one internal region.
 func Compile(src []byte, vertexEntry, fragmentEntry string, textureCount int) (*shaderir.Program, error) {
+	s, err := compile(src, vertexEntry, fragmentEntry, textureCount)
+	if err != nil {
+		return nil, err
+	}
+	return &s.ir, nil
+}
+
+func compile(src []byte, vertexEntry, fragmentEntry string, textureCount int) (*compileState, error) {
 	fs := token.NewFileSet()
 	f, err := parser.ParseFile(fs, "", src, parser.AllErrors)
 	if err != nil {
@@ -263,7 +271,7 @@ func Compile(src []byte, vertexEntry, fragmentEntry string, textureCount int) (*
 
 	// TODO: Make a call graph and reorder the elements.
 
-	return &s.ir, nil
+	return s, nil
 }
 
 func (s *compileState) addError(pos token.Pos, str string) {
@@ -536,18 +544,7 @@ func (cs *compileState) parse(f *ast.File) {
 		return
 	}
 
-	sizeUniform := slices.Index(cs.ir.UniformNames, ImageSizesUniform)
 	for _, f := range cs.funcs {
-		if sizeUniform >= 0 && cs.inInternalRegion(f.pos) &&
-			len(f.ir.InParams) == 1 && f.ir.InParams[0].Main == shaderir.Vec2 &&
-			len(f.ir.OutParams) == 0 && f.ir.Return.Main == shaderir.Vec4 {
-			if rest, ok := strings.CutPrefix(f.name, "image"); ok {
-				if digits, ok := strings.CutSuffix(rest, "Sample"); ok && len(digits) == 1 && digits[0] >= '0' && int(digits[0]-'0') < cs.ir.TextureCount {
-					f.ir.SampleImage = int(digits[0]-'0') + 1
-					f.ir.SampleSizesUniform = sizeUniform
-				}
-			}
-		}
 		cs.ir.Funcs = append(cs.ir.Funcs, f.ir)
 	}
 }

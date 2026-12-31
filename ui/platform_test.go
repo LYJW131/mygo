@@ -152,6 +152,58 @@ func TestWindowDragKeepsFocus(t *testing.T) {
 	}
 }
 
+// A DragWindow handle only takes the primary button; secondary and middle
+// clicks pass through to enclosing pointer handlers without starting a drag,
+// while disabled handles still block presses and handles with OnPointer keep them.
+func TestDragWindowNonPrimaryClick(t *testing.T) {
+	type hit struct {
+		button int
+		kind   PointerEventKind
+	}
+	var outer, inner []hit
+	tt := NewTester(func() {
+		Row().Style(style.Width(300), style.Height(100)).
+			OnPointer(func(ev PointerEvent) { outer = append(outer, hit{ev.Button, ev.Kind}) }).
+			Children(func() {
+				Box().Style(style.Width(100), style.Height(100)).DragWindow()
+				Box().Style(style.Width(100), style.Height(100)).DragWindow().Disabled(true)
+				Box().Style(style.Width(100), style.Height(100)).DragWindow().
+					OnPointer(func(ev PointerEvent) { inner = append(inner, hit{ev.Button, ev.Kind}) })
+			})
+	}, 300, 100)
+	t.Cleanup(tt.Close)
+
+	// Plain handle: secondary and middle clicks reach the enclosing handler;
+	// primary clicks still drag the window and stay out of it.
+	plain := Point{50, 50}
+	tt.RightClickAt(plain)
+	tt.PressButton(plain, 2, 1)
+	tt.ReleaseButton(plain, 2)
+	tt.ClickAt(plain)
+	if tt.WindowDrags() != 1 {
+		t.Fatalf("drags = %d, want 1", tt.WindowDrags())
+	}
+	wantOuter := []hit{
+		{1, PointerPress}, {1, PointerRelease},
+		{2, PointerPress}, {2, PointerRelease},
+	}
+	if !slices.Equal(outer, wantOuter) {
+		t.Fatalf("outer = %v, want %v", outer, wantOuter)
+	}
+
+	// Disabled handle blocks non-primary clicks; combined handle keeps them.
+	outer = nil
+	tt.RightClickAt(Point{150, 50})
+	tt.RightClickAt(Point{250, 50})
+	if tt.WindowDrags() != 1 || len(outer) != 0 {
+		t.Fatalf("drags = %d, outer = %v, want 1 and empty", tt.WindowDrags(), outer)
+	}
+	wantInner := []hit{{1, PointerPress}, {1, PointerRelease}}
+	if !slices.Equal(inner, wantInner) {
+		t.Fatalf("inner = %v, want %v", inner, wantInner)
+	}
+}
+
 // The room the window controls take is a signal the view's title bar
 // follows.
 func TestTitleBar(t *testing.T) {

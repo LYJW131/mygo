@@ -613,12 +613,13 @@ func (el Element) menuTriggerWith(build func(m *Menu), drawn, button bool, open 
 	// released on is chosen; a click, Enter and assistive technology's
 	// press toggle it. A finger taps it instead, as Android's views click
 	// as it lifts within the slop: one that goes on to swipe pans what
-	// scrolls around it and opens nothing.
+	// scrolls around it and opens nothing. As for the mouse, no item is
+	// highlighted for a tap.
 	el.OnClick(func() {
 		if !t.open.Peek() && (e.focused == 0 || !e.within(e.focused, id)) {
 			e.setFocus(id, !e.byFinger)
 		}
-		t.toggle(true)
+		t.toggle(!e.tapped)
 	})
 	x := e.x(id)
 	prev := x.more.onPointer

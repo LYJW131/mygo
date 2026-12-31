@@ -504,7 +504,7 @@ func publishGooglePlay(c *Config, file, track, status string) error {
 	if err != nil {
 		return err
 	}
-	if c.Android.Keystore == "" && file == "" {
+	if file == "" && !c.Android.hasKeystore() {
 		warnf("android.keystore is not set: Google Play refuses a bundle signed with the debug key")
 	}
 	client := &playClient{http: &http.Client{Timeout: 30 * time.Minute}, base: playBase, account: account, pkg: c.Identifier, now: time.Now}

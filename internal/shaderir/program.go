@@ -77,19 +77,23 @@ type Program struct {
 	uniformFactors []uint32
 }
 
+// LinearSample marks a bridge sampling function (image0Sample to
+// image3Sample) that blends the four pixels around its argument and
+// clamps to the logical image size in U<SizeUniform>[Texture].
+// Backends whose texture samplers perform linear filtering and edge
+// clamping may emit a hardware sample in place of the four-tap body.
+type LinearSample struct {
+	Texture     int
+	SizeUniform int
+}
+
 type Func struct {
-	Index     int
-	InParams  []Type
-	OutParams []Type
-	Return    Type
-	Block     *Block
-	// SampleImage, when non-zero (1-based texture index), marks a bridge
-	// helper (image0Sample..image3Sample) whose logical pixel bounds live in
-	// Uniforms[SampleSizesUniform][SampleImage-1]. GLSL backends whose
-	// samplers configure linear filtering and clamp-to-edge lower this to
-	// hardware texture() sampling instead of 4-tap texelFetch.
-	SampleImage        int
-	SampleSizesUniform int
+	Index        int
+	InParams     []Type
+	OutParams    []Type
+	Return       Type
+	Block        *Block
+	LinearSample *LinearSample
 }
 
 // VertexFunc takes pseudo params, and the number is len(attributes) + len(varyings) + 1.

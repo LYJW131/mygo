@@ -37,15 +37,18 @@ float F4(void) {
 }
 
 vec4 F12(in vec2 l0) {
-	vec2 l1 = U0[0];
-	if (l1.x <= 0.0 || l1.y <= 0.0) {
+	vec2 size = (U0)[0];
+	vec2 ts = vec2(textureSize(T0, 0));
+	if (any(lessThanEqual(min(size, ts), vec2(0.0)))) {
 		return vec4(0.0);
 	}
-	vec2 l2 = clamp(l0, vec2(0.5), max(l1 - vec2(0.5), vec2(0.5)));
-	if (flipRowsOf[0] > 0) {
-		l2.y = float(flipRowsOf[0]) - l2.y;
+	vec2 q = clamp(l0, vec2(0.5), max(size - 0.5, vec2(0.5)));
+	int fh = flipRowsOf[0];
+	if (fh > 0) {
+		q.y = float(fh) - q.y;
 	}
-	return texture(T0, l2 / vec2(textureSize(T0, 0)));
+	vec2 w = clamp(min(q, ts - q) + 0.5, 0.0, 1.0);
+	return textureLod(T0, q / ts, 0.0) * w.x * w.y;
 }
 
 vec4 F22(in vec4 l0, in vec2 l1) {
